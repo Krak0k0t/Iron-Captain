@@ -13,6 +13,17 @@ export interface ProceduralTexturePack {
   hazardAlbedo: THREE.CanvasTexture;
   containerBump: THREE.CanvasTexture;
   shadowDisc: THREE.CanvasTexture;
+  // Dedicated Hero Mk-V Exosuit PBR Maps
+  heroArmorAlbedo: THREE.CanvasTexture;
+  heroHazardAlbedo: THREE.CanvasTexture;
+  heroArmorMetalness: THREE.CanvasTexture;
+  heroCarbonNormal: THREE.CanvasTexture;
+  heroPdaScreen: THREE.CanvasTexture;
+  // Realistic Character Face, Eye & Cloth PBR Maps
+  eyeAlbedo: THREE.CanvasTexture;
+  skinAlbedo: THREE.CanvasTexture;
+  skinNormal: THREE.CanvasTexture;
+  fabricNormal: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -248,59 +259,44 @@ export function createProceduralTexturePack(maxAniso: number): ProceduralTexture
   }
   const rustNormalC = heightCanvasToNormalCanvas(rustHeightC, 1.35);
 
-  // 3. Exosuit Armor Normal + Micro-Scratch Roughness Maps (512x512)
+  // 3. Exosuit Armor Normal + Micro-Scratch Roughness Maps (512x512, seamless brushed titanium)
   const [armorHeightC, armorHeightCtx] = makeCanvas(512);
   const [armorRoughC, armorRoughCtx] = makeCanvas(512);
 
-  // Base brushed-titanium neutral height & semi-matte painted armor roughness
+  // Base brushed-titanium neutral height & matte-satin painted armor roughness (avoid mirror glare)
   armorHeightCtx.fillStyle = '#828282';
   armorHeightCtx.fillRect(0, 0, 512, 512);
-  armorRoughCtx.fillStyle = '#686868';
+  armorRoughCtx.fillStyle = '#c4c4c4';
   armorRoughCtx.fillRect(0, 0, 512, 512);
 
   // Fine directional brushed-metal streaks
-  for (let i = 0; i < 650; i++) {
+  for (let i = 0; i < 900; i++) {
     const y = Math.random() * 512;
     const x = Math.random() * 512;
-    const len = 14 + Math.random() * 56;
+    const len = 18 + Math.random() * 72;
     const bright = Math.random() < 0.5;
-    armorHeightCtx.fillStyle = bright ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+    armorHeightCtx.fillStyle = bright ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)';
     armorHeightCtx.fillRect(x, y, len, 1);
-    armorRoughCtx.fillStyle = bright ? 'rgba(60,60,60,0.22)' : 'rgba(130,130,130,0.18)';
+    armorRoughCtx.fillStyle = bright ? 'rgba(135,135,135,0.22)' : 'rgba(218,218,218,0.2)';
     armorRoughCtx.fillRect(x, y, len, 1);
   }
 
-  // Armor panel seams + recessed beveled grooves (matte grime inside seams)
-  armorHeightCtx.strokeStyle = '#2c2c2c';
-  armorHeightCtx.lineWidth = 4;
-  armorRoughCtx.strokeStyle = '#d0d0d0';
-  armorRoughCtx.lineWidth = 4;
-  for (let p = 64; p < 512; p += 128) {
-    armorHeightCtx.strokeRect(p - 64, 0, 128, 512);
-    armorHeightCtx.strokeRect(0, p - 64, 512, 128);
-    armorRoughCtx.strokeRect(p - 64, 0, 128, 512);
-    armorRoughCtx.strokeRect(0, p - 64, 512, 128);
+  // Subtle grime & oil-wear clouding for >0.25 roughness variation
+  for (let g = 0; g < 48; g++) {
+    const gx = Math.random() * 512;
+    const gy = Math.random() * 512;
+    const gr = 16 + Math.random() * 44;
+    const grad = armorRoughCtx.createRadialGradient(gx, gy, 2, gx, gy, gr);
+    grad.addColorStop(0, g % 2 === 0 ? 'rgba(230,230,230,0.34)' : 'rgba(110,110,110,0.28)');
+    grad.addColorStop(1, 'rgba(196,196,196,0)');
+    armorRoughCtx.fillStyle = grad;
+    armorRoughCtx.beginPath();
+    armorRoughCtx.arc(gx, gy, gr, 0, Math.PI * 2);
+    armorRoughCtx.fill();
   }
 
-  // Hexagonal rivet heads along plate corners
-  for (let x = 14; x < 512; x += 128) {
-    for (let y = 14; y < 512; y += 128) {
-      for (const [ox, oy] of [[0, 0], [100, 0], [0, 100], [100, 100]]) {
-        armorHeightCtx.fillStyle = '#e0e0e0';
-        armorHeightCtx.beginPath();
-        armorHeightCtx.arc(x + ox, y + oy, 3.2, 0, Math.PI * 2);
-        armorHeightCtx.fill();
-
-        armorRoughCtx.fillStyle = '#3c3c3c';
-        armorRoughCtx.beginPath();
-        armorRoughCtx.arc(x + ox, y + oy, 3.2, 0, Math.PI * 2);
-        armorRoughCtx.fill();
-      }
-    }
-  }
-
-  // Diagonal battle micro-scratches: incised height grooves + shiny exposed bare metal (#262626)
-  for (let s = 0; s < 170; s++) {
+  // Diagonal battle micro-scratches: incised height grooves + worn exposed brushed metal (#888888)
+  for (let s = 0; s < 160; s++) {
     const sx = Math.random() * 512;
     const sy = Math.random() * 512;
     const ang = (Math.random() - 0.5) * 1.4 - 0.35;
@@ -308,21 +304,154 @@ export function createProceduralTexturePack(maxAniso: number): ProceduralTexture
     const ex = sx + Math.cos(ang) * len;
     const ey = sy + Math.sin(ang) * len;
 
-    armorHeightCtx.strokeStyle = 'rgba(28, 28, 28, 0.72)';
-    armorHeightCtx.lineWidth = 0.8 + Math.random() * 1.1;
+    armorHeightCtx.strokeStyle = 'rgba(30, 30, 30, 0.58)';
+    armorHeightCtx.lineWidth = 0.8 + Math.random() * 1.0;
     armorHeightCtx.beginPath();
     armorHeightCtx.moveTo(sx, sy);
     armorHeightCtx.lineTo(ex, ey);
     armorHeightCtx.stroke();
 
-    armorRoughCtx.strokeStyle = 'rgba(38, 38, 38, 0.9)';
-    armorRoughCtx.lineWidth = 1.1 + Math.random() * 1.2;
+    armorRoughCtx.strokeStyle = 'rgba(132, 132, 132, 0.72)';
+    armorRoughCtx.lineWidth = 1.0 + Math.random() * 1.1;
     armorRoughCtx.beginPath();
     armorRoughCtx.moveTo(sx, sy);
     armorRoughCtx.lineTo(ex, ey);
     armorRoughCtx.stroke();
   }
-  const armorNormalC = heightCanvasToNormalCanvas(armorHeightC, 1.8);
+  const armorNormalC = heightCanvasToNormalCanvas(armorHeightC, 1.35);
+
+  // 3b. Dedicated Hero Mk-V PBR Maps (Seamless Brushed Alloy Albedo, Hazard Coat, Metalness, Carbon Normal, Wrist PDA)
+  const [heroAlbC, heroAlbCtx] = makeCanvas(512);
+  heroAlbCtx.fillStyle = '#252e3a';
+  heroAlbCtx.fillRect(0, 0, 512, 512);
+
+  // Subtle brushed alloy streaks & salt-spray weathering without grid lines
+  for (let i = 0; i < 650; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const w = 14 + Math.random() * 58;
+    heroAlbCtx.fillStyle = Math.random() < 0.5 ? 'rgba(145, 165, 190, 0.04)' : 'rgba(10, 14, 20, 0.08)';
+    heroAlbCtx.fillRect(x, y, w, 1.5);
+  }
+  for (let i = 0; i < 45; i++) {
+    const gx = Math.random() * 512;
+    const gy = Math.random() * 512;
+    const gr = 18 + Math.random() * 48;
+    const grad = heroAlbCtx.createRadialGradient(gx, gy, 2, gx, gy, gr);
+    grad.addColorStop(0, i % 3 === 0 ? 'rgba(84, 46, 24, 0.14)' : 'rgba(12, 16, 24, 0.22)');
+    grad.addColorStop(1, 'rgba(37, 46, 58, 0)');
+    heroAlbCtx.fillStyle = grad;
+    heroAlbCtx.beginPath();
+    heroAlbCtx.arc(gx, gy, gr, 0, Math.PI * 2);
+    heroAlbCtx.fill();
+  }
+  // Micro scratches exposing worn steel edges
+  for (let s = 0; s < 140; s++) {
+    const sx = Math.random() * 512;
+    const sy = Math.random() * 512;
+    const len = 8 + Math.random() * 28;
+    const ang = (Math.random() - 0.5) * 1.2 - 0.3;
+    heroAlbCtx.strokeStyle = Math.random() < 0.65 ? 'rgba(160, 176, 194, 0.18)' : 'rgba(12, 16, 22, 0.32)';
+    heroAlbCtx.lineWidth = 1.1;
+    heroAlbCtx.beginPath();
+    heroAlbCtx.moveTo(sx, sy);
+    heroAlbCtx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    heroAlbCtx.stroke();
+  }
+
+  // Hero Hazard Orange Plating Albedo (industrial matte chipped paint, no grid borders)
+  const [heroHazC, heroHazCtx] = makeCanvas(512);
+  heroHazCtx.fillStyle = '#bd4e14';
+  heroHazCtx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 280; i++) {
+    heroHazCtx.fillStyle = Math.random() < 0.5 ? 'rgba(72, 26, 6, 0.22)' : 'rgba(218, 114, 42, 0.12)';
+    heroHazCtx.fillRect(Math.random() * 512, Math.random() * 512, 10 + Math.random() * 34, 6 + Math.random() * 24);
+  }
+  // Edge wear exposing bare steel under orange paint
+  for (let s = 0; s < 110; s++) {
+    const sx = Math.random() * 512;
+    const sy = Math.random() * 512;
+    heroHazCtx.strokeStyle = 'rgba(182, 196, 212, 0.34)';
+    heroHazCtx.lineWidth = 1.3;
+    heroHazCtx.beginPath();
+    heroHazCtx.moveTo(sx, sy);
+    heroHazCtx.lineTo(sx + 10 + Math.random() * 18, sy - 4 + Math.random() * 8);
+    heroHazCtx.stroke();
+  }
+
+  // Hero Metalness Map (grimy matte oil patches #5c5c5c, bare brushed plating #dcdcdc, shiny scratches #f8f8f8)
+  const [heroMetC, heroMetCtx] = makeCanvas(512);
+  heroMetCtx.fillStyle = '#dcdcdc';
+  heroMetCtx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 40; i++) {
+    const gx = Math.random() * 512;
+    const gy = Math.random() * 512;
+    const gr = 14 + Math.random() * 36;
+    const grad = heroMetCtx.createRadialGradient(gx, gy, 2, gx, gy, gr);
+    grad.addColorStop(0, 'rgba(92, 92, 92, 0.48)');
+    grad.addColorStop(1, 'rgba(220, 220, 220, 0)');
+    heroMetCtx.fillStyle = grad;
+    heroMetCtx.beginPath();
+    heroMetCtx.arc(gx, gy, gr, 0, Math.PI * 2);
+    heroMetCtx.fill();
+  }
+  for (let s = 0; s < 90; s++) {
+    const sx = Math.random() * 512;
+    const sy = Math.random() * 512;
+    heroMetCtx.strokeStyle = '#fafafa';
+    heroMetCtx.lineWidth = 1.2;
+    heroMetCtx.beginPath();
+    heroMetCtx.moveTo(sx, sy);
+    heroMetCtx.lineTo(sx + 12 + Math.random() * 20, sy + (Math.random() - 0.5) * 10);
+    heroMetCtx.stroke();
+  }
+
+  // Hero Carbon-Weave Undersuit Normal Map (256x256)
+  const [carbonHeightC, carbonHeightCtx] = makeCanvas(256);
+  carbonHeightCtx.fillStyle = '#686868';
+  carbonHeightCtx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 8) {
+    for (let x = 0; x < 256; x += 8) {
+      const shift = ((y / 8) % 2) * 4;
+      carbonHeightCtx.fillStyle = '#a4a4a4';
+      carbonHeightCtx.fillRect((x + shift) % 256, y, 4, 6);
+      carbonHeightCtx.fillStyle = '#484848';
+      carbonHeightCtx.fillRect((x + shift + 4) % 256, y + 2, 4, 4);
+    }
+  }
+  const heroCarbonNormalC = heightCanvasToNormalCanvas(carbonHeightC, 1.35);
+
+  // Hero Wrist Holo-PDA Screen Texture (256x256)
+  const [pdaC, pdaCtx] = makeCanvas(256);
+  pdaCtx.fillStyle = '#061822';
+  pdaCtx.fillRect(0, 0, 256, 256);
+  pdaCtx.strokeStyle = '#38bdf8';
+  pdaCtx.lineWidth = 3;
+  pdaCtx.strokeRect(10, 10, 236, 236);
+  pdaCtx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
+  pdaCtx.lineWidth = 1;
+  for (let g = 32; g < 240; g += 32) {
+    pdaCtx.beginPath();
+    pdaCtx.moveTo(g, 14);
+    pdaCtx.lineTo(g, 242);
+    pdaCtx.stroke();
+    pdaCtx.beginPath();
+    pdaCtx.moveTo(14, g);
+    pdaCtx.lineTo(242, g);
+    pdaCtx.stroke();
+  }
+  pdaCtx.strokeStyle = '#a3e635';
+  pdaCtx.lineWidth = 3;
+  pdaCtx.beginPath();
+  pdaCtx.arc(92, 118, 46, 0, Math.PI * 2);
+  pdaCtx.stroke();
+  pdaCtx.fillStyle = '#a3e635';
+  pdaCtx.fillRect(156, 56, 66, 16);
+  pdaCtx.fillStyle = '#f2cb77';
+  pdaCtx.fillRect(156, 88, 52, 14);
+  pdaCtx.fillStyle = '#38bdf8';
+  pdaCtx.fillRect(156, 118, 60, 14);
+  pdaCtx.fillRect(28, 194, 200, 22);
 
   // 4. Hazard-striped Crane Beam
   const [hazC, hazCtx] = makeCanvas(256);
@@ -365,6 +494,91 @@ export function createProceduralTexturePack(maxAniso: number): ProceduralTexture
   const shadowDisc = new THREE.CanvasTexture(shC);
   shadowDisc.colorSpace = THREE.SRGBColorSpace;
 
+  // 7. Anatomical Eye Sclera + Iris + Pupil Albedo (iris centered at UV (0.5, 0.5) -> rotate Y +PI/2 to face -Z)
+  const [eyeC, eyeCtx] = makeCanvas(256);
+  eyeCtx.fillStyle = '#ece9e2';
+  eyeCtx.fillRect(0, 0, 256, 256);
+  // Subtle scleral warmth & micro-capillary shading near corners
+  const scleraGrad = eyeCtx.createRadialGradient(128, 128, 22, 128, 128, 118);
+  scleraGrad.addColorStop(0, 'rgba(248, 245, 240, 1)');
+  scleraGrad.addColorStop(0.55, 'rgba(232, 225, 218, 1)');
+  scleraGrad.addColorStop(1, 'rgba(186, 152, 146, 1)');
+  eyeCtx.fillStyle = scleraGrad;
+  eyeCtx.fillRect(0, 0, 256, 256);
+  // Outer limbal ring
+  eyeCtx.fillStyle = '#1c2c38';
+  eyeCtx.beginPath();
+  eyeCtx.arc(128, 128, 36, 0, Math.PI * 2);
+  eyeCtx.fill();
+  // Rich steel-amber-hazel iris gradient + radial fibers
+  const irisGrad = eyeCtx.createRadialGradient(128, 128, 7, 128, 128, 33);
+  irisGrad.addColorStop(0, '#6a7a42');
+  irisGrad.addColorStop(0.45, '#3b6475');
+  irisGrad.addColorStop(0.85, '#203c4d');
+  irisGrad.addColorStop(1, '#12222d');
+  eyeCtx.fillStyle = irisGrad;
+  eyeCtx.beginPath();
+  eyeCtx.arc(128, 128, 33, 0, Math.PI * 2);
+  eyeCtx.fill();
+  for (let i = 0; i < 42; i++) {
+    const a = (i / 42) * Math.PI * 2;
+    eyeCtx.strokeStyle = i % 2 === 0 ? 'rgba(170, 205, 216, 0.28)' : 'rgba(22, 34, 46, 0.35)';
+    eyeCtx.lineWidth = 1.1;
+    eyeCtx.beginPath();
+    eyeCtx.moveTo(128 + Math.cos(a) * 14, 128 + Math.sin(a) * 14);
+    eyeCtx.lineTo(128 + Math.cos(a) * 31, 128 + Math.sin(a) * 31);
+    eyeCtx.stroke();
+  }
+  // Crisp pupil & subtle corneal catchlight dot
+  eyeCtx.fillStyle = '#07090d';
+  eyeCtx.beginPath();
+  eyeCtx.arc(128, 128, 14, 0, Math.PI * 2);
+  eyeCtx.fill();
+  eyeCtx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  eyeCtx.beginPath();
+  eyeCtx.arc(119, 118, 4.2, 0, Math.PI * 2);
+  eyeCtx.fill();
+
+  // 8. Weathered Human Skin Albedo & Micro-Pore Normal Map (warm realistic tone, zero plastic sheen)
+  const [skinC, skinCtx] = makeCanvas(256);
+  skinCtx.fillStyle = '#c89578';
+  skinCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 320; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const r = 3 + Math.random() * 14;
+    skinCtx.fillStyle =
+      i % 3 === 0
+        ? 'rgba(172, 108, 86, 0.11)'
+        : i % 3 === 1
+          ? 'rgba(224, 178, 152, 0.1)'
+          : 'rgba(128, 82, 62, 0.08)';
+    skinCtx.beginPath();
+    skinCtx.arc(x, y, r, 0, Math.PI * 2);
+    skinCtx.fill();
+  }
+  const [skinHC, skinHCtx] = makeCanvas(256);
+  skinHCtx.fillStyle = '#808080';
+  skinHCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 1200; i++) {
+    skinHCtx.fillStyle = i % 2 === 0 ? 'rgba(65,65,65,0.22)' : 'rgba(195,195,195,0.16)';
+    skinHCtx.fillRect(Math.random() * 256, Math.random() * 256, 1.5, 1.5);
+  }
+  const skinNormalC = heightCanvasToNormalCanvas(skinHC, 0.72);
+
+  // 9. Heavy Canvas / Dockyard Parka Woven Fabric Normal Map
+  const [fabHC, fabHCtx] = makeCanvas(256);
+  fabHCtx.fillStyle = '#787878';
+  fabHCtx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 4) {
+    for (let x = 0; x < 256; x += 4) {
+      const odd = ((x + y) / 4) % 2 === 0;
+      fabHCtx.fillStyle = odd ? '#9e9e9e' : '#585858';
+      fabHCtx.fillRect(x, y, 3, 2);
+    }
+  }
+  const fabricNormalC = heightCanvasToNormalCanvas(fabHC, 0.9);
+
   const deckAlbedo = finalizeTexture(deckC, true, 12, 12, maxAniso);
   const deckRoughness = finalizeTexture(roughC, false, 12, 12, maxAniso);
   const deckBump = finalizeTexture(bumpC, false, 12, 12, maxAniso);
@@ -376,6 +590,16 @@ export function createProceduralTexturePack(maxAniso: number): ProceduralTexture
   const armorRoughness = finalizeTexture(armorRoughC, false, 2, 2, maxAniso);
   const hazardAlbedo = finalizeTexture(hazC, true, 3, 1, maxAniso);
   const containerBump = finalizeTexture(contC, false, 2, 1, maxAniso);
+
+  const heroArmorAlbedo = finalizeTexture(heroAlbC, true, 1, 1, maxAniso);
+  const heroHazardAlbedo = finalizeTexture(heroHazC, true, 1, 1, maxAniso);
+  const heroArmorMetalness = finalizeTexture(heroMetC, false, 1, 1, maxAniso);
+  const heroCarbonNormal = finalizeTexture(heroCarbonNormalC, false, 4, 4, maxAniso);
+  const heroPdaScreen = finalizeTexture(pdaC, true, 1, 1, maxAniso);
+  const eyeAlbedo = finalizeTexture(eyeC, true, 1, 1, maxAniso);
+  const skinAlbedo = finalizeTexture(skinC, true, 1, 1, maxAniso);
+  const skinNormal = finalizeTexture(skinNormalC, false, 2, 2, maxAniso);
+  const fabricNormal = finalizeTexture(fabricNormalC, false, 4, 4, maxAniso);
 
   return {
     deckAlbedo,
@@ -390,6 +614,15 @@ export function createProceduralTexturePack(maxAniso: number): ProceduralTexture
     hazardAlbedo,
     containerBump,
     shadowDisc,
+    heroArmorAlbedo,
+    heroHazardAlbedo,
+    heroArmorMetalness,
+    heroCarbonNormal,
+    heroPdaScreen,
+    eyeAlbedo,
+    skinAlbedo,
+    skinNormal,
+    fabricNormal,
     dispose: () => {
       deckAlbedo.dispose();
       deckRoughness.dispose();
@@ -403,6 +636,15 @@ export function createProceduralTexturePack(maxAniso: number): ProceduralTexture
       hazardAlbedo.dispose();
       containerBump.dispose();
       shadowDisc.dispose();
+      heroArmorAlbedo.dispose();
+      heroHazardAlbedo.dispose();
+      heroArmorMetalness.dispose();
+      heroCarbonNormal.dispose();
+      heroPdaScreen.dispose();
+      eyeAlbedo.dispose();
+      skinAlbedo.dispose();
+      skinNormal.dispose();
+      fabricNormal.dispose();
     },
   };
 }

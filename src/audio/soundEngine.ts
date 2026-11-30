@@ -1,92 +1,160 @@
-import type { ArenaTheme } from '../game/types';
+import { MUSIC_TRACKS, getNextCarouselTrackIndex, type MusicTrackMeta } from './musicTracks';
 
-export type MusicMood = 'title' | ArenaTheme | 'victory';
+declare const __AVAILABLE_AUDIO_FILES__: string[] | undefined;
 
-interface ThemePattern {
-  tempoMs: number;
-  notes: number[];
-  bass: number[];
-  wave: OscillatorType;
-  cutoff: number;
+export interface MusicPlayerSnapshot {
+  trackIndex: number;
+  track: MusicTrackMeta;
+  isPlaying: boolean;
+  isAvailable: boolean;
+  carouselEnabled: boolean;
+  muted: boolean;
 }
-
-const THEME_PATTERNS: Record<MusicMood, ThemePattern> = {
-  title: {
-    tempoMs: 420,
-    notes: [220, 261.63, 329.63, 392, 329.63, 293.66, 261.63, 246.94],
-    bass: [110, 110, 87.31, 98],
-    wave: 'triangle',
-    cutoff: 950,
-  },
-  basement: {
-    tempoMs: 360,
-    notes: [196, 233.08, 261.63, 293.66, 261.63, 233.08, 196, 174.61],
-    bass: [98, 98, 87.31, 73.42],
-    wave: 'sawtooth',
-    cutoff: 720,
-  },
-  port_gravel: {
-    tempoMs: 320,
-    notes: [246.94, 293.66, 369.99, 440, 392, 329.63, 293.66, 246.94],
-    bass: [123.47, 110, 98, 110],
-    wave: 'triangle',
-    cutoff: 1150,
-  },
-  ring_masts: {
-    tempoMs: 250,
-    notes: [293.66, 349.23, 440, 523.25, 440, 392, 349.23, 329.63],
-    bass: [146.83, 130.81, 116.54, 130.81],
-    wave: 'sawtooth',
-    cutoff: 1450,
-  },
-  abyssal_archive: {
-    tempoMs: 480,
-    notes: [174.61, 207.65, 261.63, 311.13, 261.63, 207.65, 196, 155.56],
-    bass: [87.31, 77.78, 65.41, 77.78],
-    wave: 'sine',
-    cutoff: 640,
-  },
-  zero_mooring: {
-    tempoMs: 240,
-    notes: [329.63, 392, 493.88, 587.33, 659.25, 587.33, 493.88, 392],
-    bass: [164.81, 146.83, 130.81, 146.83],
-    wave: 'sawtooth',
-    cutoff: 1650,
-  },
-  victory: {
-    tempoMs: 380,
-    notes: [261.63, 329.63, 392, 523.25, 493.88, 392, 329.63, 392],
-    bass: [130.81, 164.81, 196, 130.81],
-    wave: 'triangle',
-    cutoff: 1300,
-  },
-};
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private ambientGain: GainNode | null = null;
-  private musicBusA: GainNode | null = null;
-  private musicBusB: GainNode | null = null;
-  private activeBus: 'A' | 'B' = 'A';
 
-  private currentMood: MusicMood = 'title';
-  private stepIndex = 0;
-  private musicTimer: number | null = null;
+  private audioEl: HTMLAudioElement | null = null;
+  private trackIndex = 0;
+  private isMusicPlaying = false;
+  private carouselEnabled = true;
+  private musicListeners = new Set<(snap: MusicPlayerSnapshot) => void>();
+  private availableFiles: Set<string>;
   private ambientStarted = false;
   private muted = false;
 
-  private musicVol = 0.45;
+  // Subdued default music mix (22%) as requested
+  private musicVol = 0.22;
   private sfxVol = 0.65;
-  private ambientVol = 0.35;
+  private ambientVol = 0.25;
   private lastSliderSfxAt = 0;
   private noiseBuffer: AudioBuffer | null = null;
+
+  constructor() {
+    const listed =
+      typeof __AVAILABLE_AUDIO_FILES__ !== 'undefined' && Array.isArray(__AVAILABLE_AUDIO_FILES__)
+        ? __AVAILABLE_AUDIO_FILES__
+        : [];
+    this.availableFiles = new Set(listed);
+  }
+
+  private getCurrentTrack(): MusicTrackMeta {
+    return MUSIC_TRACKS[this.trackIndex] ?? MUSIC_TRACKS[0];
+  }
+
+  private isTrackLocallyAvailable(track: MusicTrackMeta): boolean {
+    return this.availableFiles.has(track.fileName);
+  }
+
+  public getMusicSnapshot(): MusicPlayerSnapshot {
+    const track = this.getCurrentTrack();
+    return {
+      trackIndex: this.trackIndex,
+      track,
+      isPlaying: this.isMusicPlaying,
+      isAvailable: this.isTrackLocallyAvailable(track),
+      carouselEnabled: this.carouselEnabled,
+      muted: this.muted,
+    };
+  }
+
+  public subscribeMusic(listener: (snap: MusicPlayerSnapshot) => void): () => void {
+    this.musicListeners.add(listener);
+    listener(this.getMusicSnapshot());
+    return () => {
+      this.musicListeners.delete(listener);
+    };
+  }
+
+  private emitMusicState(): void {
+    const snap = this.getMusicSnapshot();
+    for (const listener of this.musicListeners) {
+      listener(snap);
+    }
+  }
+
+  private ensureAudioElement(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (!this.audioEl) {
+      this.audioEl = new Audio();
+      this.audioEl.preload = 'metadata';
+      this.audioEl.volume = this.muted ? 0 : this.getEffectiveAudioVolume();
+      this.audioEl.addEventListener('ended', () => {
+        if (this.carouselEnabled) {
+          this.nextTrack(true);
+        } else {
+          this.isMusicPlaying = false;
+          this.emitMusicState();
+        }
+      });
+      this.audioEl.addEventListener('error', () => {
+        const el = this.audioEl;
+        const track = this.getCurrentTrack();
+        if (el && el.getAttribute('data-fallback-tried') !== '1' && !el.src.includes('raw.githubusercontent.com')) {
+          el.setAttribute('data-fallback-tried', '1');
+          el.src = track.repoUrl;
+          el.load();
+          void el.play().catch(() => {
+            this.isMusicPlaying = false;
+            this.emitMusicState();
+          });
+          return;
+        }
+        this.isMusicPlaying = false;
+        this.emitMusicState();
+      });
+    }
+    return this.audioEl;
+  }
+
+  private getEffectiveAudioVolume(): number {
+    // Keep external tracks subdued and non-intrusive
+    return Math.max(0, Math.min(0.65, this.musicVol * 0.72));
+  }
+
+  private loadAndPlayCurrentTrack(forceRemoteCheck = false): void {
+    const track = this.getCurrentTrack();
+    const localAvailable = this.isTrackLocallyAvailable(track);
+    if (!localAvailable && !forceRemoteCheck) {
+      this.isMusicPlaying = false;
+      this.emitMusicState();
+      return;
+    }
+
+    const el = this.ensureAudioElement();
+    if (!el) return;
+
+    const targetSrc = localAvailable
+      ? `/audio/${encodeURIComponent(track.fileName)}`
+      : track.repoUrl;
+    if (el.getAttribute('data-track-id') !== track.id || forceRemoteCheck) {
+      el.setAttribute('data-track-id', track.id);
+      el.removeAttribute('data-fallback-tried');
+      el.src = targetSrc;
+      el.load();
+    }
+    el.volume = this.muted ? 0 : this.getEffectiveAudioVolume();
+    void el
+      .play()
+      .then(() => {
+        this.isMusicPlaying = true;
+        this.emitMusicState();
+      })
+      .catch(() => {
+        this.isMusicPlaying = false;
+        this.emitMusicState();
+      });
+  }
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
@@ -100,14 +168,6 @@ class SoundEngine {
       this.ambientGain = this.ctx.createGain();
       this.ambientGain.gain.value = this.ambientVol;
       this.ambientGain.connect(this.masterGain);
-
-      this.musicBusA = this.ctx.createGain();
-      this.musicBusA.gain.value = this.musicVol;
-      this.musicBusA.connect(this.masterGain);
-
-      this.musicBusB = this.ctx.createGain();
-      this.musicBusB.gain.value = 0;
-      this.musicBusB.connect(this.masterGain);
 
       // Shared 1-second white noise buffer (zero runtime GC across all SFX)
       const len = this.ctx.sampleRate;
@@ -123,26 +183,78 @@ class SoundEngine {
       void this.ctx.resume();
     }
     this.startAmbient();
-    this.startMusicLoop();
+
+    // Auto-start subdued carousel music once user interacts (only if tracks exist locally)
+    if (!this.isMusicPlaying && this.isTrackLocallyAvailable(this.getCurrentTrack())) {
+      this.loadAndPlayCurrentTrack(false);
+    }
+  }
+
+  public selectTrack(index: number, forcePlay = true): void {
+    this.trackIndex = ((index % MUSIC_TRACKS.length) + MUSIC_TRACKS.length) % MUSIC_TRACKS.length;
+    if (forcePlay) {
+      this.loadAndPlayCurrentTrack(false);
+    } else {
+      this.emitMusicState();
+    }
+  }
+
+  public nextTrack(forcePlay = true): void {
+    this.trackIndex = getNextCarouselTrackIndex(this.trackIndex, MUSIC_TRACKS.length, 1);
+    if (forcePlay) {
+      this.loadAndPlayCurrentTrack(false);
+    } else {
+      this.emitMusicState();
+    }
+  }
+
+  public prevTrack(forcePlay = true): void {
+    this.trackIndex = getNextCarouselTrackIndex(this.trackIndex, MUSIC_TRACKS.length, -1);
+    if (forcePlay) {
+      this.loadAndPlayCurrentTrack(false);
+    } else {
+      this.emitMusicState();
+    }
+  }
+
+  public toggleMusicPlayback(forceRemoteRetry = false): void {
+    const el = this.ensureAudioElement();
+    if (this.isMusicPlaying && el && !el.paused) {
+      el.pause();
+      this.isMusicPlaying = false;
+      this.emitMusicState();
+      return;
+    }
+    this.loadAndPlayCurrentTrack(forceRemoteRetry);
+  }
+
+  public setCarouselEnabled(enabled: boolean): void {
+    this.carouselEnabled = enabled;
+    this.emitMusicState();
   }
 
   public setVolumes(music: number, sfx: number, ambient: number): void {
     this.musicVol = Math.max(0, Math.min(1, music));
     this.sfxVol = Math.max(0, Math.min(1, sfx));
     this.ambientVol = Math.max(0, Math.min(1, ambient));
+    if (this.audioEl) {
+      this.audioEl.volume = this.muted ? 0 : this.getEffectiveAudioVolume();
+    }
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     if (this.sfxGain) this.sfxGain.gain.setTargetAtTime(this.sfxVol, now, 0.05);
     if (this.ambientGain) this.ambientGain.gain.setTargetAtTime(this.ambientVol, now, 0.08);
-    const active = this.activeBus === 'A' ? this.musicBusA : this.musicBusB;
-    if (active) active.gain.setTargetAtTime(this.musicVol, now, 0.08);
   }
 
   public toggleMute(): boolean {
     this.muted = !this.muted;
+    if (this.audioEl) {
+      this.audioEl.volume = this.muted ? 0 : this.getEffectiveAudioVolume();
+    }
     if (this.ctx && this.masterGain) {
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 1, this.ctx.currentTime, 0.05);
     }
+    this.emitMusicState();
     return this.muted;
   }
 
@@ -150,34 +262,9 @@ class SoundEngine {
     return this.muted;
   }
 
-  /**
-   * Adaptive 2.5-second smooth crossfade between location music moods.
-   */
-  public setMusicMood(mood: MusicMood): void {
-    if (this.currentMood === mood) return;
-    this.currentMood = mood;
-    if (!this.ctx || !this.musicBusA || !this.musicBusB) return;
-
-    const now = this.ctx.currentTime;
-    const fadeSec = 2.5;
-    const incoming = this.activeBus === 'A' ? this.musicBusB : this.musicBusA;
-    const outgoing = this.activeBus === 'A' ? this.musicBusA : this.musicBusB;
-
-    outgoing.gain.cancelScheduledValues(now);
-    outgoing.gain.setValueAtTime(outgoing.gain.value, now);
-    outgoing.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
-
-    incoming.gain.cancelScheduledValues(now);
-    incoming.gain.setValueAtTime(Math.max(0.0001, incoming.gain.value), now);
-    incoming.gain.linearRampToValueAtTime(this.musicVol, now + fadeSec);
-
-    this.activeBus = this.activeBus === 'A' ? 'B' : 'A';
-  }
-
   private startAmbient(): void {
     if (this.ambientStarted || !this.ctx || !this.ambientGain) return;
     this.ambientStarted = true;
-    // Generate continuous filtered harbor wind & water lap noise buffer
     const bufferSize = this.ctx.sampleRate * 3;
     const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
     const data = buffer.getChannelData(0);
@@ -206,71 +293,13 @@ class SoundEngine {
     lfoGain.connect(filter.frequency);
 
     const amp = this.ctx.createGain();
-    amp.gain.value = 0.18;
+    amp.gain.value = 0.14;
 
     noise.connect(filter);
     filter.connect(amp);
     amp.connect(this.ambientGain);
     noise.start();
     lfo.start();
-  }
-
-  private startMusicLoop(): void {
-    if (this.musicTimer !== null || !this.ctx) return;
-    const scheduleNext = () => {
-      if (!this.ctx) return;
-      const pattern = THEME_PATTERNS[this.currentMood];
-      if (this.ctx.state === 'running' && !this.muted) {
-        this.playThemeStep(pattern);
-      }
-      this.musicTimer = window.setTimeout(scheduleNext, pattern.tempoMs);
-    };
-    scheduleNext();
-  }
-
-  private playThemeStep(pattern: ThemePattern): void {
-    if (!this.ctx) return;
-    const bus = this.activeBus === 'A' ? this.musicBusA : this.musicBusB;
-    if (!bus) return;
-
-    const now = this.ctx.currentTime;
-    const idx = this.stepIndex % pattern.notes.length;
-    const noteFreq = pattern.notes[idx];
-    const osc = this.ctx.createOscillator();
-    const filter = this.ctx.createBiquadFilter();
-    const env = this.ctx.createGain();
-
-    osc.type = pattern.wave;
-    osc.frequency.setValueAtTime(noteFreq, now);
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(pattern.cutoff, now);
-
-    env.gain.setValueAtTime(0.0001, now);
-    env.gain.exponentialRampToValueAtTime(0.11, now + 0.04);
-    env.gain.exponentialRampToValueAtTime(0.0001, now + pattern.tempoMs / 1000 * 1.45);
-
-    osc.connect(filter);
-    filter.connect(env);
-    env.connect(bus);
-    osc.start(now);
-    osc.stop(now + pattern.tempoMs / 1000 * 1.5);
-
-    if (idx % 2 === 0) {
-      const bassFreq = pattern.bass[(this.stepIndex >> 1) % pattern.bass.length];
-      const bassOsc = this.ctx.createOscillator();
-      const bassEnv = this.ctx.createGain();
-      bassOsc.type = 'triangle';
-      bassOsc.frequency.setValueAtTime(bassFreq, now);
-      bassEnv.gain.setValueAtTime(0.0001, now);
-      bassEnv.gain.exponentialRampToValueAtTime(0.15, now + 0.03);
-      bassEnv.gain.exponentialRampToValueAtTime(0.0001, now + (pattern.tempoMs / 1000) * 1.9);
-      bassOsc.connect(bassEnv);
-      bassEnv.connect(bus);
-      bassOsc.start(now);
-      bassOsc.stop(now + (pattern.tempoMs / 1000) * 2.0);
-    }
-
-    this.stepIndex += 1;
   }
 
   public playUiClick(soft = false): void {
@@ -334,6 +363,56 @@ class SoundEngine {
     });
   }
 
+  public playCraneWarningHorn(): void {
+    this.unlock();
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [124, 185].forEach((freq) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq * 1.04, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.92, now + 0.34);
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(480, now);
+      filter.Q.value = 1.6;
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.095, now + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.38);
+    });
+  }
+
+  public playOwlBeakClick(softFirst = false): void {
+    this.unlock();
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const offsets = softFirst ? [0.02] : [0.04, 0.14];
+    offsets.forEach((delay, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const t = now + delay;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      const f = idx === 0 ? 2250 : 1920;
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(680, t + 0.028);
+      gain.gain.setValueAtTime(softFirst ? 0.045 : 0.068, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.032);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.036);
+      this.playNoiseBurst(0.022, 3100, softFirst ? 0.035 : 0.055, delay);
+    });
+  }
+
   private playNoiseBurst(durationSec: number, filterFreq: number, peakGain: number, delaySec = 0): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted) return;
     const now = this.ctx.currentTime + delaySec;
@@ -370,7 +449,6 @@ class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.48);
 
-    // Metallic girder ring + hydraulic steam exhaust
     const ring = this.ctx.createOscillator();
     const ringGain = this.ctx.createGain();
     ring.type = 'triangle';
@@ -437,7 +515,6 @@ class SoundEngine {
     gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.15);
-    // Hydraulic boot piston hiss
     this.playNoiseBurst(0.09, 1800, 0.08);
   }
 
@@ -463,7 +540,6 @@ class SoundEngine {
     this.unlock();
     if (!this.ctx || !this.sfxGain || this.muted) return;
     const now = this.ctx.currentTime;
-    // Mechanical relay latch + hydraulic hiss
     const clack = this.ctx.createOscillator();
     const clackGain = this.ctx.createGain();
     clack.type = 'square';

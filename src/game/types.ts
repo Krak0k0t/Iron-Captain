@@ -19,6 +19,8 @@ export type LanguageCode =
 export type DifficultyLevel = 'story' | 'captain' | 'hardcore';
 export type GraphicsQuality = 'low' | 'balanced' | 'high' | 'cinematic';
 export type GameModeState = 'title' | 'playing' | 'paused' | 'gameover';
+export type AmmoType = 'round' | 'chain' | 'grape' | 'beacon';
+export type InputMode = 'keyboard' | 'touch';
 
 export type ChapterId =
   | 'prolog'
@@ -112,6 +114,8 @@ export interface GameSettings {
   ambientVolume: number;
   rmbJumpTap: boolean;
   crtScanlines: boolean;
+  uiScale: number;
+  isHighContrast: boolean;
   keybindings: Keybindings;
 }
 
@@ -130,6 +134,7 @@ export interface CampaignSave {
   party: PartyState;
   unlockedAlmanac: AlmanacId[];
   unlockedLore?: ChapterId[];
+  unlockedRadios?: string[];
   hospitalPrologueSeen?: boolean;
   flags: CampaignFlags;
   bestScore: number;
@@ -160,6 +165,32 @@ export interface SectorLoreEntry {
   bodyEn: string;
   bodyRu: string;
   crewMember: PartyMemberId;
+}
+
+export type EmergencyQuestKind = 'manifold_leak' | 'runaway_sling' | 'relay_jam';
+
+export interface EmergencyQuestSnapshot {
+  id: string;
+  kind: EmergencyQuestKind;
+  titleEn: string;
+  titleRu: string;
+  timeLeftSec: number;
+  maxTimeSec: number;
+  rewardAk: number;
+  status: 'active' | 'completed' | 'expired';
+}
+
+export interface CrewRadioIntercept {
+  id: string;
+  chapterId: ChapterId;
+  speaker: PartyMemberId;
+  freq: string;
+  callsignEn: string;
+  callsignRu: string;
+  summaryEn: string;
+  summaryRu: string;
+  transcriptEn: string;
+  transcriptRu: string;
 }
 
 export interface DialogueChoice {
@@ -265,24 +296,42 @@ export interface HudSnapshot {
   nearInteractable: string | null;
   nearIsBypass: boolean;
   nearIsLore?: boolean;
+  nearIsEmergency?: boolean;
   activeTip: string | null;
   loreToast: { title: string; text: string } | null;
   subQuestHint: string | null;
+  emergencyQuest?: EmergencyQuestSnapshot | null;
+  activeRadioIntercept?: CrewRadioIntercept | null;
   rigStability?: number | null;
   rigTargetActive?: boolean;
+  worldPrompt?: {
+    x: number;
+    y: number;
+    text: string;
+    isBypass?: boolean;
+    isLore?: boolean;
+    isEmergency?: boolean;
+  } | null;
+  minimapDots?: Array<{
+    id: string;
+    dx: number;
+    dz: number;
+    kind: 'enemy' | 'objective' | 'bypass' | 'lore' | 'emergency';
+  }>;
   enemyBars: Array<{
     id: number;
     x: number;
     y: number;
     hpPct: number;
     windup: boolean;
+    shieldBroken?: boolean;
   }>;
   objectiveMarkers: Array<{
     id: string;
     x: number;
     y: number;
     isBypass: boolean;
-    markerKind?: 'contract' | 'bypass' | 'lore';
+    markerKind?: 'contract' | 'bypass' | 'lore' | 'emergency';
     offscreen: boolean;
     angleRad: number;
   }>;

@@ -5,7 +5,15 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
+  const audioDir = path.resolve(__dirname, 'public/audio');
+  const availableAudioFiles = fs.existsSync(audioDir)
+    ? fs.readdirSync(audioDir).filter((f) => f.toLowerCase().endsWith('.ogg'))
+    : [];
+
   return {
+    define: {
+      __AVAILABLE_AUDIO_FILES__: JSON.stringify(availableAudioFiles),
+    },
     plugins: [
       react(),
       tailwindcss(),

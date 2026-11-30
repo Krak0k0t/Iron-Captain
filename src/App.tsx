@@ -10,11 +10,13 @@ import {
   startSelectedChapterSave,
   unlockAlmanacEntry,
   unlockLoreEntry,
+  unlockRadioIntercept,
   updateFlags,
 } from './game/rules';
 import { getUi, isRtlLanguage } from './game/i18n';
 import { CHAPTERS, DIALOGUES, INITIAL_AUCTION_LOTS, REAL_WORLD_ALERTS } from './game/storyData';
 import type {
+  AmmoType,
   AuctionLot,
   CampaignSave,
   ChapterId,
@@ -30,13 +32,14 @@ import type {
 import { soundEngine } from './audio/soundEngine';
 import { IronCaptainScene } from './three/IronCaptainScene';
 import { TitleScreen } from './components/TitleScreen';
-import { HudOverlay } from './components/HudOverlay';
+import { HUD } from './components/HUD';
 import { DialogueOverlay } from './components/DialogueOverlay';
 import { ChapterSelectModal } from './components/ChapterSelectModal';
 import { CommandDeckModal } from './components/CommandDeckModal';
 import { SettingsModal } from './components/SettingsModal';
 import { GameOverModal, PauseModal } from './components/PauseAndEndingModals';
 import { HospitalPrologueModal } from './components/HospitalPrologueModal';
+import { useDeviceType } from './hooks/useDeviceType';
 
 const SAVE_KEY = 'iron_captain_save_v1';
 const SETTINGS_KEY = 'iron_captain_settings_v1';
@@ -50,6 +53,7 @@ function loadSavedCampaign(): CampaignSave {
         return {
           ...parsed,
           unlockedLore: Array.isArray(parsed.unlockedLore) ? parsed.unlockedLore : [],
+          unlockedRadios: Array.isArray(parsed.unlockedRadios) ? parsed.unlockedRadios : [],
         };
       }
     }
@@ -68,11 +72,13 @@ function loadSavedSettings(): GameSettings {
         language: parsed.language ?? 'en',
         difficulty: parsed.difficulty ?? 'captain',
         graphics: parsed.graphics ?? 'high',
-        musicVolume: parsed.musicVolume ?? 0.45,
+        musicVolume: parsed.musicVolume ?? 0.22,
         sfxVolume: parsed.sfxVolume ?? 0.65,
-        ambientVolume: parsed.ambientVolume ?? 0.35,
+        ambientVolume: parsed.ambientVolume ?? 0.25,
         rmbJumpTap: parsed.rmbJumpTap ?? true,
-        crtScanlines: parsed.crtScanlines ?? true,
+        crtScanlines: parsed.crtScanlines ?? false,
+        uiScale: parsed.uiScale ?? 1,
+        isHighContrast: parsed.isHighContrast ?? false,
         keybindings: { ...DEFAULT_KEYBINDINGS, ...(parsed.keybindings ?? {}) },
       };
     }
@@ -83,11 +89,13 @@ function loadSavedSettings(): GameSettings {
     language: 'en',
     difficulty: 'captain',
     graphics: 'high',
-    musicVolume: 0.45,
+    musicVolume: 0.22,
     sfxVolume: 0.65,
-    ambientVolume: 0.35,
+    ambientVolume: 0.25,
     rmbJumpTap: true,
-    crtScanlines: true,
+    crtScanlines: false,
+    uiScale: 1,
+    isHighContrast: false,
     keybindings: { ...DEFAULT_KEYBINDINGS },
   };
 }
@@ -120,13 +128,14 @@ const INITIAL_HUD: HudSnapshot = {
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
-  const sceneRef = useRef<IronCaptainScene | null>(null);
+  const engineRef = useRef<IronCaptainScene | null>(null);
 
   const [save, setSave] = useState<CampaignSave>(() => loadSavedCampaign());
   const [settings, setSettings] = useState<GameSettings>(() => loadSavedSettings());
   const [mode, setMode] = useState<GameModeState>('title');
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [lots, setLots] = useState<AuctionLot[]>(() => INITIAL_AUCTION_LOTS);
+  const [activeAmmo, setActiveAmmo] = useState<AmmoType>('round');
 
   const [activeDialogueId, setActiveDialogueId] = useState<string | null>(null);
   const [showHospitalPrologue, setShowHospitalPrologue] = useState(false);
@@ -138,9 +147,8 @@ export default function App() {
   const [endingOutcome, setEndingOutcome] = useState<{ type: 'defeat' | 'ending'; endingId?: EndingId } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [isTouch, setIsTouch] = useState<boolean>(() =>
-    typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches),
-  );
+  const deviceType = useDeviceType();
+  const isMobile = deviceType === 'mobile';
 
   const ui = useMemo(() => getUi(settings.language), [settings.language]);
   const isRu = settings.language === 'ru' || settings.language === 'uk';
@@ -174,16 +182,18 @@ export default function App() {
     }
     document.documentElement.dir = isRtlLanguage(settings.language) ? 'rtl' : 'ltr';
     document.documentElement.lang = settings.language;
+    document.body.classList.toggle('high-contrast', Boolean(settings.isHighContrast));
     soundEngine.setVolumes(settings.musicVolume, settings.sfxVolume, settings.ambientVolume);
-    sceneRef.current?.applyGraphicsQuality(settings.graphics);
-    sceneRef.current?.setDifficulty(settings.difficulty);
-    sceneRef.current?.setKeybindings(settings.keybindings, settings.rmbJumpTap);
+    engineRef.current?.applyGraphicsQuality(settings.graphics);
+    engineRef.current?.setDifficulty(settings.difficulty);
+    engineRef.current?.setKeybindings(settings.keybindings, settings.rmbJumpTap);
   }, [settings]);
 
-  // Mirror state to document.body.dataset.state
+  // Mirror state and adaptive device mode to document.body.dataset
   useEffect(() => {
     document.body.dataset.state = mode;
-    if (sceneRef.current) {
+    document.body.dataset.device = deviceType;
+    if (engineRef.current) {
       const effective3DMode: GameModeState =
         mode === 'playing' &&
         !showHospitalPrologue &&
@@ -195,9 +205,21 @@ export default function App() {
           : mode === 'title'
             ? 'title'
             : 'paused';
-      sceneRef.current.setMode(effective3DMode);
+      engineRef.current.setMode(effective3DMode);
     }
-  }, [mode, showHospitalPrologue, activeDialogueId, showChapters, showSettings, showCommandDeck]);
+  }, [mode, deviceType, showHospitalPrologue, activeDialogueId, showChapters, showSettings, showCommandDeck]);
+
+  // Adaptive PC / Mobile, Active Ordnance & Language sync to 3D engine
+  useEffect(() => {
+    if (engineRef.current) {
+      engineRef.current.syncExternalState({
+        isMobile,
+        inputMode: isMobile ? 'touch' : 'keyboard',
+        activeAmmo,
+        isRu,
+      });
+    }
+  }, [isMobile, activeAmmo, isRu]);
 
   // Periodic Real-World Phone Push Notifications during active Hydrogen shifts
   useEffect(() => {
@@ -216,15 +238,6 @@ export default function App() {
       window.clearInterval(intervalTimer);
     };
   }, [mode, showHospitalPrologue, activeDialogueId]);
-
-  // Auto-adapt to Touch controls on first screen tap
-  useEffect(() => {
-    const onFirstTouch = () => {
-      setIsTouch(true);
-    };
-    window.addEventListener('touchstart', onFirstTouch, { passive: true });
-    return () => window.removeEventListener('touchstart', onFirstTouch);
-  }, []);
 
   // Fullscreen listener
   useEffect(() => {
@@ -251,7 +264,7 @@ export default function App() {
       setShowCommandDeck(false);
       setShowSettings(false);
       setMode('playing');
-      sceneRef.current?.loadArena(
+      engineRef.current?.loadArena(
         def.arenaTheme,
         def.objectiveCount,
         def.enemyWaves,
@@ -261,7 +274,6 @@ export default function App() {
         saveRef.current.unlockedLore ?? [],
       );
       soundEngine.unlock();
-      soundEngine.setMusicMood(def.arenaTheme);
       setActiveDialogueId(skipIntroDialogue ? null : def.introDialogueId);
     },
     [],
@@ -300,9 +312,22 @@ export default function App() {
             party: applyPartyApproval(prev.party, { [crewMember]: 4 }),
           }));
         },
+        onRadioUnlocked: (radioId, speaker) => {
+          setSave((prev) => ({
+            ...prev,
+            unlockedRadios: unlockRadioIntercept(prev.unlockedRadios, radioId),
+            party: applyPartyApproval(prev.party, { [speaker]: 2 }),
+          }));
+        },
       },
     );
-    sceneRef.current = engine;
+    engineRef.current = engine;
+    engine.syncExternalState({
+      isMobile,
+      inputMode: isMobile ? 'touch' : 'keyboard',
+      activeAmmo,
+      isRu,
+    });
 
     // Support ?autostart=1 for automated inspection or direct boot
     const params = new URLSearchParams(window.location.search);
@@ -312,16 +337,26 @@ export default function App() {
 
     return () => {
       engine.dispose();
-      sceneRef.current = null;
+      engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Global keyboard shortcuts (M mute, Esc close modals or resume from pause)
+  // Global keyboard shortcuts (M mute, Tab Command Deck, Esc close modals or resume from pause)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'KeyM' && document.activeElement?.tagName !== 'INPUT') {
         setMuted(soundEngine.toggleMute());
+      } else if (
+        e.code === 'Tab' &&
+        mode === 'playing' &&
+        !showHospitalPrologue &&
+        !activeDialogueId &&
+        !showChapters &&
+        !showSettings
+      ) {
+        e.preventDefault();
+        setShowCommandDeck((prev) => !prev);
       } else if (e.code === 'Escape' && (showCommandDeck || showChapters || showSettings)) {
         e.preventDefault();
         setShowCommandDeck(false);
@@ -340,7 +375,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mode, settings.keybindings.pause, showChapters, showSettings, showCommandDeck]);
+  }, [activeDialogueId, mode, settings.keybindings.pause, showChapters, showCommandDeck, showHospitalPrologue, showSettings]);
 
   const handleStartNew = useCallback(() => {
     const fresh = createInitialSave();
@@ -400,7 +435,6 @@ export default function App() {
         setActiveDialogueId(null);
         setEndingOutcome({ type: 'ending', endingId });
         setMode('gameover');
-        soundEngine.setMusicMood('victory');
         return;
       }
 
@@ -444,11 +478,19 @@ export default function App() {
     setSave((prev) => applyReinvestOrLock(prev, modeChoice, amount).save);
   }, []);
 
+  const handleSelectOrdnance = useCallback((ammo: AmmoType) => {
+    engineRef.current?.setOrdnance(ammo);
+    setActiveAmmo(ammo);
+  }, []);
+
   const hasProgress = save.completedChapters.length > 0 || save.currentChapter !== 'prolog';
   const activeDialogueNode = activeDialogueId ? DIALOGUES[activeDialogueId] ?? null : null;
 
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#080b10]">
+    <div
+      className="relative w-full h-full overflow-hidden bg-[#080b10]"
+      style={{ '--ui-scale': settings.uiScale ?? 1 } as React.CSSProperties}
+    >
       {/* Isolated WebGL Mount (never unmounted by HUD re-renders) */}
       <div
         ref={canvasMountRef}
@@ -457,25 +499,24 @@ export default function App() {
       />
 
       {/* Title Screen */}
-      {mode === 'title' && (
+      {mode === 'title' && !showHospitalPrologue && (
         <TitleScreen
           ui={ui}
           language={settings.language}
           hasProgress={hasProgress}
-          isTouch={isTouch}
-          isFullscreen={isFullscreen}
+          muted={muted}
+          isMobile={isMobile}
           onStartNew={handleStartNew}
           onContinue={handleContinue}
-          onOpenChapters={() => setShowChapters(true)}
           onOpenSettings={() => setShowSettings(true)}
           onChangeLanguage={(lang: LanguageCode) => setSettings((prev) => ({ ...prev, language: lang }))}
-          onToggleFullscreen={toggleFullscreen}
+          onToggleMute={() => setMuted(soundEngine.toggleMute())}
         />
       )}
 
       {/* Playing HUD */}
       {(mode === 'playing' || mode === 'paused') && (
-        <HudOverlay
+        <HUD
           ui={ui}
           language={settings.language}
           save={save}
@@ -485,19 +526,22 @@ export default function App() {
           relicBonuses={relicBonuses}
           realWorldAlert={realWorldAlert}
           onDismissRealWorldAlert={() => setRealWorldAlert(null)}
-          isTouch={isTouch}
+          isMobile={isMobile}
+          activeAmmo={activeAmmo}
+          onSelectAmmo={handleSelectOrdnance}
+          onTriggerOrdnance={() => engineRef.current?.triggerOrdnance()}
           keybindings={settings.keybindings}
           isFullscreen={isFullscreen}
           muted={muted}
-          onAttack={() => sceneRef.current?.triggerAttack()}
-          onDash={() => sceneRef.current?.triggerDash()}
-          onSkillCrane={() => sceneRef.current?.triggerCraneMoment()}
-          onSkillGrapple={() => sceneRef.current?.triggerGrapple()}
-          onSkillSlam={() => sceneRef.current?.triggerSlam()}
-          onInteract={() => sceneRef.current?.triggerInteract()}
-          onJump={() => sceneRef.current?.triggerJump()}
-          onVirtualMove={(x, z) => sceneRef.current?.setVirtualMove(x, z)}
-          onTouchOrbit={(dyaw, dpitch) => sceneRef.current?.orbitBy(dyaw, dpitch)}
+          onAttack={() => engineRef.current?.triggerAttack()}
+          onDash={() => engineRef.current?.triggerDash()}
+          onSkillCrane={() => engineRef.current?.triggerCraneMoment()}
+          onSkillGrapple={() => engineRef.current?.triggerGrapple()}
+          onSkillSlam={() => engineRef.current?.triggerSlam()}
+          onInteract={() => engineRef.current?.triggerInteract()}
+          onJump={() => engineRef.current?.triggerJump()}
+          onVirtualMove={(x, z) => engineRef.current?.setVirtualMove(x, z)}
+          onTouchOrbit={(dyaw, dpitch) => engineRef.current?.orbitBy(dyaw, dpitch)}
           onOpenCommandDeck={() => setShowCommandDeck(true)}
           onOpenChapters={() => setShowChapters(true)}
           onOpenSettings={() => setShowSettings(true)}
@@ -512,6 +556,7 @@ export default function App() {
         <HospitalPrologueModal
           ui={ui}
           language={settings.language}
+          isMobile={isMobile}
           onEnterHydrogen={handleEnterHydrogenFromPrologue}
         />
       )}
@@ -523,6 +568,7 @@ export default function App() {
           language={settings.language}
           node={activeDialogueNode}
           capitalAK={save.capitalAK}
+          isMobile={isMobile}
           onSelectChoice={handleDialogueChoice}
         />
       )}
@@ -531,6 +577,8 @@ export default function App() {
       {mode === 'paused' && !showChapters && !showSettings && !showCommandDeck && (
         <PauseModal
           ui={ui}
+          language={settings.language}
+          isMobile={isMobile}
           onResume={() => setMode('playing')}
           onOpenCommandDeck={() => setShowCommandDeck(true)}
           onOpenChapters={() => setShowChapters(true)}
@@ -539,7 +587,6 @@ export default function App() {
           onReturnToTitle={() => {
             setActiveDialogueId(null);
             setMode('title');
-            soundEngine.setMusicMood('title');
           }}
         />
       )}
@@ -551,6 +598,7 @@ export default function App() {
           language={settings.language}
           save={save}
           inActiveGameplay={mode === 'playing' || mode === 'paused'}
+          isMobile={isMobile}
           onSelectChapter={(chId) => launchChapter(chId, false)}
           onClose={() => setShowChapters(false)}
         />
@@ -563,6 +611,8 @@ export default function App() {
           language={settings.language}
           save={save}
           lots={lots}
+          minimapDots={hud.minimapDots}
+          isMobile={isMobile}
           onTradeLot={handleTradeLot}
           onDualEconomyAction={handleDualEconomy}
           onClose={() => setShowCommandDeck(false)}
@@ -574,6 +624,7 @@ export default function App() {
         <SettingsModal
           ui={ui}
           settings={settings}
+          isMobile={isMobile}
           onUpdateSettings={setSettings}
           onClose={() => setShowSettings(false)}
         />
@@ -588,6 +639,7 @@ export default function App() {
           endingId={endingOutcome.endingId}
           save={save}
           score={hud.score}
+          isMobile={isMobile}
           onRetry={() => {
             if (endingOutcome.type === 'ending') {
               handleStartNew();
@@ -598,7 +650,6 @@ export default function App() {
           onReturnToTitle={() => {
             setEndingOutcome(null);
             setMode('title');
-            soundEngine.setMusicMood('title');
           }}
         />
       )}

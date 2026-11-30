@@ -2,16 +2,16 @@
 
 @layer base {
   :root {
-    --ic-bg: #0b0d10;
-    --ic-panel: rgba(20, 23, 27, 0.96);
-    --ic-panel-elevated: rgba(28, 32, 38, 0.97);
+    --ic-bg: #080b0f;
+    --ic-panel: #10141a;
+    --ic-panel-elevated: #171c24;
     --ic-gold: #ff6b1a;
     --ic-gold-bright: #ff8c38;
     --ic-cyan: #84cc16;
     --ic-crimson: #ef4444;
     --ic-emerald: #84cc16;
-    --ic-text: #d6dbe0;
-    --ic-muted: #848d99;
+    --ic-text: #eef2f6;
+    --ic-muted: #94a3b8;
     --ic-cursor-default: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M3 2 L21 13 L13 15.5 L9.5 23 Z' fill='%23ff6b1a' stroke='%230b0d10' stroke-width='1.8' stroke-linejoin='miter'/%3E%3Cpath d='M5.5 5.2 L16.2 12.2 L11.5 13.7 L9.2 18.8 Z' fill='%23ff9c59'/%3E%3C/svg%3E") 3 2, auto;
     --ic-cursor-pointer: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'%3E%3Cpath d='M3 2 L21 13 L13 15.5 L9.5 23 Z' fill='%23a3e635' stroke='%230b0d10' stroke-width='1.8' stroke-linejoin='miter'/%3E%3Crect x='14' y='14' width='8' height='8' fill='none' stroke='%23ff6b1a' stroke-width='1.5'/%3E%3Ccircle cx='18' cy='18' r='1.5' fill='%23a3e635'/%3E%3C/svg%3E") 3 2, pointer;
   }
@@ -45,6 +45,10 @@
   font-family: 'Chakra Petch', 'JetBrains Mono', monospace;
 }
 
+.font-serif-title {
+  font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+}
+
 .font-serif-body {
   font-family: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, monospace;
 }
@@ -54,127 +58,132 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Industrial Wet-Steel Terminal Panel (scratched steel plate + riveted rim, no blur over WebGL) */
+/* Solid Industrial Gunmetal Modal Plate (crisp 1px border, compact tool geometry) */
 .iron-panel {
-  background-color: #14171b;
-  background-image:
-    repeating-linear-gradient(
-      118deg,
-      rgba(255, 255, 255, 0.018) 0px,
-      rgba(255, 255, 255, 0.018) 1px,
-      transparent 1px,
-      transparent 9px
-    ),
-    linear-gradient(170deg, rgba(32, 36, 42, 0.96) 0%, rgba(16, 19, 23, 0.98) 100%);
-  border: 1px solid rgba(132, 141, 153, 0.34);
+  background-color: #10141a;
+  background-image: linear-gradient(175deg, #1a2029 0%, #0d1117 100%);
+  border: 1px solid #2e3642;
   box-shadow:
-    0 18px 44px rgba(0, 0, 0, 0.82),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.72),
-    inset 0 0 0 1px rgba(255, 107, 26, 0.14);
+    0 12px 28px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .iron-panel-subtle {
-  background-color: #111418;
-  background-image:
-    repeating-linear-gradient(
-      -28deg,
-      rgba(255, 255, 255, 0.014) 0px,
-      rgba(255, 255, 255, 0.014) 1px,
-      transparent 1px,
-      transparent 12px
-    ),
-    linear-gradient(180deg, rgba(24, 28, 33, 0.94) 0%, rgba(13, 16, 20, 0.96) 100%);
-  border: 1px solid rgba(132, 141, 153, 0.28);
-  box-shadow:
-    0 10px 26px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.7);
+  background-color: #0d1117;
+  background-image: linear-gradient(180deg, #161b23 0%, #0b0e13 100%);
+  border: 1px solid #232a34;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
-/* Primary Hazard-Orange Industrial Stamped Switch */
+/* Rugged Physical Wrist-Mounted Industrial PDA Chassis (solid dark screen, rigid metal bezel, zero bleed-through) */
+.industrial-pda-frame {
+  background-color: #181d25;
+  background-image: linear-gradient(165deg, #272e3a 0%, #14181f 55%, #0e1116 100%);
+  border: 1px solid #38414f;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.78);
+}
+
+.industrial-pda-screen {
+  background-color: #080b0f;
+  background-image: radial-gradient(circle at 50% 0%, rgba(28, 36, 48, 0.42) 0%, rgba(7, 9, 13, 0.98) 80%);
+  border: 1px solid #222832;
+}
+
+/* Clean Smoked Dark Surface for Floating Push Notifications & Controls */
+.hud-crt-glass {
+  background-color: rgba(12, 16, 22, 0.94);
+  border: 1px solid #2e3744;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.7);
+}
+
+/* Primary Brushed Gunmetal Plate with Crisp Glowing Orange Rim */
 .gold-btn {
-  background: linear-gradient(180deg, #ff7a2f 0%, #c94c10 100%);
-  color: #0b0d10;
-  border: 1px solid #ff9f66;
+  background-color: #171c23;
+  background-image: linear-gradient(180deg, #262d38 0%, #161b22 55%, #0e1217 100%);
+  color: #f8fafc;
+  border: 1px solid #ff6b1a;
   box-shadow:
-    0 6px 20px rgba(255, 107, 26, 0.28),
-    inset 0 1px 0 rgba(255, 236, 220, 0.55),
-    inset 0 -2px 0 rgba(70, 20, 0, 0.65);
-  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), filter 120ms ease, box-shadow 120ms ease;
+    0 1px 0 #07090c,
+    0 0 8px rgba(255, 107, 26, 0.16),
+    inset 0 1px 0 rgba(255, 195, 150, 0.22);
+  transition: transform 80ms cubic-bezier(0.16, 1, 0.3, 1), border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .gold-btn:hover:not(:disabled) {
   transform: translateY(-1px);
-  filter: brightness(1.08);
+  border-color: #ff8c38;
+  color: #ffffff;
   box-shadow:
-    0 8px 24px rgba(255, 107, 26, 0.42),
-    inset 0 1px 0 rgba(255, 240, 224, 0.75);
+    0 2px 0 #07090c,
+    0 0 12px rgba(255, 107, 26, 0.28),
+    inset 0 1px 0 rgba(255, 210, 175, 0.3);
 }
 
 .gold-btn:active:not(:disabled) {
-  transform: translateY(2px) scale(0.985);
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.85);
 }
 
-/* Secondary Brushed Gunmetal Switch */
+/* Clean Brushed Gunmetal Switch */
 .iron-btn {
-  background: linear-gradient(180deg, #272c33 0%, #16191e 100%);
-  color: #d6dbe0;
-  border: 1px solid rgba(132, 141, 153, 0.38);
+  background-color: #161b22;
+  background-image: linear-gradient(180deg, #252b35 0%, #13171e 100%);
+  color: #e2e8f0;
+  border: 1px solid #353e4b;
   box-shadow:
-    0 4px 12px rgba(0, 0, 0, 0.52),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.65);
-  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), border-color 120ms ease, background 120ms ease;
+    0 1px 0 #07090c,
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 80ms cubic-bezier(0.16, 1, 0.3, 1), border-color 120ms ease, background 120ms ease, color 120ms ease;
 }
 
 .iron-btn:hover:not(:disabled) {
   transform: translateY(-1px);
+  color: #ffffff;
   border-color: rgba(255, 107, 26, 0.72);
-  background: linear-gradient(180deg, #323942 0%, #1b1f26 100%);
+  background-image: linear-gradient(180deg, #2e3642 0%, #181d25 100%);
 }
 
 .iron-btn:active:not(:disabled) {
-  transform: translateY(2px) scale(0.985);
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
 }
 
-/* Physical Crane-Console Rocker / Toggle Button */
+/* Physical Beveled Crane-Console Key */
 .crane-switch-btn {
-  background: linear-gradient(180deg, #282d35 0%, #14171c 75%, #0e1014 100%);
-  border: 1px solid #49525e;
+  background-color: #141920;
+  background-image: linear-gradient(180deg, #262d37 0%, #151a21 68%, #0d1015 100%);
+  border: 1px solid #404957;
   box-shadow:
-    0 5px 0 #07080a,
-    0 8px 16px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.85);
+    0 2px 0 #060709,
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
   transition: transform 70ms ease, box-shadow 70ms ease, border-color 120ms ease;
 }
 
 .crane-switch-btn:hover:not(:disabled) {
   border-color: #ff6b1a;
+  box-shadow:
+    0 2px 0 #060709,
+    0 0 8px rgba(255, 107, 26, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .crane-switch-btn:active:not(:disabled) {
-  transform: translateY(3px);
-  box-shadow:
-    0 2px 0 #07080a,
-    0 3px 8px rgba(0, 0, 0, 0.65),
-    inset 0 2px 4px rgba(0, 0, 0, 0.75);
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.82);
 }
 
 .hazard-stripe-bar {
   background: repeating-linear-gradient(
     -45deg,
-    #ff6b1a,
-    #ff6b1a 6px,
-    #14171b 6px,
-    #14171b 12px
+    rgba(255, 107, 26, 0.88),
+    rgba(255, 107, 26, 0.88) 5px,
+    #13171e 5px,
+    #13171e 10px
   );
 }
 
 .terminal-phosphor {
   color: #a3e635;
-  text-shadow: 0 0 8px rgba(132, 204, 22, 0.35);
 }
 
 .hud-text-stroke {
@@ -197,17 +206,14 @@
   background: rgba(255, 140, 56, 0.75);
 }
 
-/* Lightweight CRT phosphor scanlines & vignette */
+/* Subtle optional CRT hairline only when explicitly enabled in Settings (zero global vignette darkening) */
 .crt-scanlines {
-  background:
-    repeating-linear-gradient(
-      to bottom,
-      rgba(163, 230, 53, 0.015) 0px,
-      rgba(255, 255, 255, 0) 2px,
-      rgba(0, 0, 0, 0.28) 3px,
-      rgba(0, 0, 0, 0.28) 4px
-    ),
-    radial-gradient(circle at center, rgba(0, 0, 0, 0) 58%, rgba(0, 0, 0, 0.44) 100%);
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 3px,
+    rgba(0, 0, 0, 0.08) 4px
+  );
 }
 
 @keyframes ticker-marquee {
@@ -223,6 +229,155 @@
   display: inline-flex;
   white-space: nowrap;
   animation: ticker-marquee 26s linear infinite;
+}
+
+@keyframes hud-damage-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px) rotate(-0.6deg); }
+  45% { transform: translateX(5px) rotate(0.6deg); }
+  70% { transform: translateX(-3px); }
+  85% { transform: translateX(3px); }
+}
+
+.animate-damage-shake {
+  animation: hud-damage-shake 0.34s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes danger-dim-pulse {
+  0%, 100% {
+    opacity: 0.72;
+    text-shadow: 0 0 10px rgba(239, 68, 68, 0.62), 0 0 22px rgba(220, 38, 38, 0.35), 0 1px 2px rgba(0, 0, 0, 0.96);
+  }
+  45% {
+    opacity: 0.9;
+    text-shadow: 0 0 16px rgba(248, 113, 113, 0.78), 0 0 28px rgba(249, 115, 22, 0.48), 0 1px 2px rgba(0, 0, 0, 0.96);
+  }
+  72% {
+    opacity: 0.58;
+    text-shadow: 0 0 6px rgba(220, 38, 38, 0.45), 0 1px 2px rgba(0, 0, 0, 0.96);
+  }
+}
+
+@keyframes interface-warn-flicker {
+  0%, 19%, 23%, 44%, 49%, 100% {
+    opacity: 0.96;
+    transform: translateY(0) skewX(0deg);
+    text-shadow: 0 0 10px rgba(255, 69, 58, 0.85), 0 0 2px rgba(255, 255, 255, 0.45);
+  }
+  20%, 46% {
+    opacity: 0.25;
+    transform: translateY(0.5px) skewX(-6deg);
+    text-shadow: 0 0 16px rgba(255, 107, 26, 0.95);
+  }
+  22%, 48% {
+    opacity: 0.82;
+    transform: translateY(-0.5px) skewX(4deg);
+  }
+}
+
+@keyframes danger-rust-shatter {
+  0% {
+    opacity: 1;
+    color: #ff2424;
+    transform: scale(1.22) translateY(0);
+    text-shadow: 0 0 26px rgba(255, 30, 30, 1), 0 0 10px rgba(255, 175, 95, 0.95), 0 2px 4px rgba(0, 0, 0, 0.95);
+    filter: blur(0px);
+  }
+  42% {
+    opacity: 1;
+    color: #ff3838;
+    transform: scale(1.28) rotate(-2deg) translateY(1px);
+    text-shadow: 0 0 32px rgba(255, 30, 30, 1), 0 0 12px rgba(249, 115, 22, 0.9);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 0;
+    color: #7c2d12;
+    transform: scale(0.92) rotate(5deg) translateY(24px);
+    letter-spacing: 0.24em;
+    filter: blur(2.6px);
+  }
+}
+
+@keyframes rust-flake-drop {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg) scale(1);
+  }
+  30% {
+    opacity: 0.96;
+    transform: translate(var(--rx, 8px), var(--ry, -4px)) rotate(80deg) scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(var(--rx, 8px) * 2), 48px) rotate(265deg) scale(0.42);
+  }
+}
+
+.animate-danger-dim {
+  animation: danger-dim-pulse 3.2s ease-in-out infinite;
+}
+
+.animate-interface-warn {
+  animation: interface-warn-flicker 0.55s steps(2, end) infinite;
+}
+
+.animate-danger-shatter {
+  animation: danger-rust-shatter 1.15s cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+.animate-rust-flake {
+  animation: rust-flake-drop 1.08s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+}
+
+/* Corner-anchored HUD scaling via --ui-scale CSS variable */
+.hud-scale-tl {
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: top left;
+}
+.hud-scale-tr {
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: top right;
+}
+.hud-scale-bl {
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: bottom left;
+}
+.hud-scale-br {
+  transform: scale(var(--ui-scale, 1));
+  transform-origin: bottom right;
+}
+.hud-scale-bc {
+  transform: translateX(-50%) scale(var(--ui-scale, 1));
+  transform-origin: bottom center;
+}
+
+/* High Contrast Mode: overrides transparent panels to opaque black with crisp high-visibility borders */
+body.high-contrast .hc-surface,
+body.high-contrast .industrial-pda-frame,
+body.high-contrast .industrial-pda-screen,
+body.high-contrast .hud-crt-glass,
+body.high-contrast .iron-panel,
+body.high-contrast .iron-panel-subtle {
+  background: #000000 !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  border-color: #ff8c38 !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35), 0 10px 28px rgba(0, 0, 0, 0.96) !important;
+}
+
+body.high-contrast .gold-btn {
+  background: #141414 !important;
+  background-image: none !important;
+  border-color: #ff8c38 !important;
+  color: #ffffff !important;
+}
+
+body.high-contrast .iron-btn {
+  background: #090b0e !important;
+  background-image: none !important;
+  border-color: #cbd5e1 !important;
+  color: #ffffff !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

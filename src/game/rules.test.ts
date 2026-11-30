@@ -1,26 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  advanceEmergencyQuest,
   applyPartyApproval,
   applyReinvestOrLock,
   calculateEnding,
+  clampUiScale,
   completeChapterAndUnlockNext,
+  computeAmmoAttackModifiers,
   computeCameraMovementVector,
   computeCombatDamage,
   computeComboMultiplier,
+  computeCounterReward,
+  computeCrewFieldBuff,
   computeDashVector,
+  computeFacialExpressionState,
+  computeFingerCurlTargets,
+  computeGaitKinematics,
+  computeIsMobileDevice,
   computeOverchargeBonus,
   computeRelicBonuses,
   computeSubQuestBonus,
+  computeWardenFlankMultiplier,
+  createEmergencyQuest,
   createInitialSave,
   evaluateCraneBalanceDrop,
+  evaluateFieldDirective,
   formatWindowWeeks,
   generateTwin4Ticker,
   isPartyCouncilRevolting,
+  paginateItems,
+  splitTextForMobilePages,
   startSelectedChapterSave,
   unlockLoreEntry,
+  unlockRadioIntercept,
 } from './rules';
-import { CHAPTERS } from './storyData';
+import { CHAPTERS, CREW_RADIO_INTERCEPTS } from './storyData';
+import { getNextCarouselTrackIndex, MUSIC_TRACKS } from '../audio/musicTracks';
 
 test('formatWindowWeeks converts weeks into months and remaining weeks', () => {
   assert.deepEqual(formatWindowWeeks(40), { months: 10, remWeeks: 0 });
@@ -215,5 +231,187 @@ test('generateTwin4Ticker returns deterministic commodities reacting to stake vo
   assert.equal(ticker[0].symbol, 'H2-CELL');
   assert.equal(ticker[3].deltaPct, 2.5);
 });
+
+test('computeIsMobileDevice adapts correctly to touch and viewport breakpoints', () => {
+  assert.equal(computeIsMobileDevice(1440, false), false);
+  assert.equal(computeIsMobileDevice(1440, true), false);
+  assert.equal(computeIsMobileDevice(900, true), true);
+  assert.equal(computeIsMobileDevice(390, false), true);
+});
+
+test('computeAmmoAttackModifiers distinguishes Round, Chain, Grape, and Beacon ordnance', () => {
+  const round = computeAmmoAttackModifiers('round');
+  const chain = computeAmmoAttackModifiers('chain');
+  const grape = computeAmmoAttackModifiers('grape');
+  const beacon = computeAmmoAttackModifiers('beacon');
+  assert.ok(round.damageMult > 1.2 && round.chainTargets === 0);
+  assert.equal(chain.chainTargets, 2);
+  assert.equal(grape.scatterCount, 3);
+  assert.ok(grape.knockbackMult > round.knockbackMult);
+  assert.equal(beacon.arcHex, 0x38bdf8);
+  assert.equal(beacon.chainTargets, 1);
+});
+
+test('clampUiScale bounds scale within [0.8, 1.5] and handles NaN', () => {
+  assert.equal(clampUiScale(0.4), 0.8);
+  assert.equal(clampUiScale(1.25), 1.25);
+  assert.equal(clampUiScale(2.1), 1.5);
+  assert.equal(clampUiScale(Number.NaN), 1);
+});
+
+test('music carousel wraps smoothly forward and backward across all 6 tracks', () => {
+  assert.equal(MUSIC_TRACKS.length, 6);
+  assert.equal(getNextCarouselTrackIndex(5, MUSIC_TRACKS.length, 1), 0);
+  assert.equal(getNextCarouselTrackIndex(0, MUSIC_TRACKS.length, -1), 5);
+  assert.equal(getNextCarouselTrackIndex(2, MUSIC_TRACKS.length, 1), 3);
+});
+
+test('computeIsMobileDevice supports landscape phones and live touch/mouse auto-switching', () => {
+  assert.equal(computeIsMobileDevice(844, false, 390), true);
+  assert.equal(computeIsMobileDevice(1024, false, 768, 'touch'), true);
+  assert.equal(computeIsMobileDevice(1024, true, 768, 'mouse_kb'), false);
+  assert.equal(computeIsMobileDevice(1440, true, 900, 'mouse_kb'), false);
+});
+
+test('splitTextForMobilePages and paginateItems cleanly chunk long mobile dialogues and lists', () => {
+  const longText =
+    'Fluorescent flicker over cold linoleum. Your L4-L5 vertebrae burn down to your fingertips while the trial rig hums. Grandpa left old gantry schematics inside the client. Hold the counterweight green zone before dropping.';
+  const pages = splitTextForMobilePages(longText, 110);
+  assert.ok(pages.length >= 2);
+  assert.ok(pages.every((p) => p.length <= 120));
+
+  const page1 = paginateItems([1, 2, 3, 4, 5, 6, 7], 1, 3);
+  assert.deepEqual(page1.items, [4, 5, 6]);
+  assert.equal(page1.totalPages, 3);
+  assert.equal(page1.page, 1);
+});
+
+test('computeCounterReward and evaluateFieldDirective calculate tactical rewards accurately', () => {
+  const c0 = computeCounterReward(0);
+  assert.equal(c0.energyGain, 25);
+  assert.equal(c0.akGain, 3000);
+  assert.equal(c0.damageMult, 1.4);
+
+  const cHigh = computeCounterReward(40);
+  assert.equal(cHigh.akGain, 7000);
+  assert.equal(cHigh.scoreGain, 750);
+
+  const dCounter = evaluateFieldDirective('counter', 2);
+  assert.equal(dCounter.completed, true);
+  assert.equal(dCounter.target, 2);
+  assert.equal(dCounter.rewardAk, 7500);
+
+  const dComboPending = evaluateFieldDirective('combo', 4);
+  assert.equal(dComboPending.completed, false);
+  assert.equal(dComboPending.progress, 4);
+  assert.equal(dComboPending.target, 6);
+});
+
+test('computeWardenFlankMultiplier differentiates shielded front, flank, and heavy armor-break hits', () => {
+  const shielded = computeWardenFlankMultiplier(0.85, false, false);
+  assert.equal(shielded.tag, 'SHIELDED');
+  assert.equal(shielded.mult, 0.65);
+  assert.equal(shielded.breaksShield, false);
+
+  const flank = computeWardenFlankMultiplier(-0.4, false, false);
+  assert.equal(flank.tag, 'FLANK');
+  assert.equal(flank.mult, 1.3);
+
+  const breakHit = computeWardenFlankMultiplier(0.9, false, true);
+  assert.equal(breakHit.tag, 'ARMOR_BREAK');
+  assert.equal(breakHit.breaksShield, true);
+  assert.equal(breakHit.mult, 1.45);
+});
+
+test('createEmergencyQuest, advanceEmergencyQuest, and unlockRadioIntercept manage timed shifts and radio logs', () => {
+  const q = createEmergencyQuest('1_2', 1);
+  assert.equal(q.status, 'active');
+  assert.equal(q.kind, 'runaway_sling');
+
+  const ticked = advanceEmergencyQuest(q, 5.5, false);
+  assert.equal(ticked.status, 'active');
+  assert.equal(ticked.timeLeftSec, q.maxTimeSec - 5.5);
+
+  const done = advanceEmergencyQuest(ticked, 0.1, true);
+  assert.equal(done.status, 'completed');
+
+  const expired = advanceEmergencyQuest(ticked, 100, false);
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.timeLeftSec, 0);
+
+  assert.ok(CREW_RADIO_INTERCEPTS.length >= 6);
+  const r1 = unlockRadioIntercept(undefined, CREW_RADIO_INTERCEPTS[0].id);
+  const r2 = unlockRadioIntercept(r1, CREW_RADIO_INTERCEPTS[0].id);
+  assert.deepEqual(r2, [CREW_RADIO_INTERCEPTS[0].id]);
+});
+
+test('computeGaitKinematics blends idle, walk, sprint counter-rotation, and turn banking cleanly', () => {
+  const idle = computeGaitKinematics(0, 0, 0, 0, true, 0.5);
+  assert.ok(Math.abs(idle.hipSwingL) < 1e-6);
+  assert.ok(Math.abs(idle.bankRoll) < 1e-6);
+
+  const walk = computeGaitKinematics(0.45, Math.PI * 0.5, 0, 0.12, true, 1.0);
+  const sprint = computeGaitKinematics(1.05, Math.PI * 0.5, 0, 0.25, true, 1.0);
+  assert.ok(Math.abs(sprint.hipSwingL) > Math.abs(walk.hipSwingL));
+  assert.ok(sprint.spinePitch < walk.spinePitch); // deeper athletic forward lean when sprinting
+  assert.ok(sprint.chestCounterTwist * sprint.pelvisYaw < 0); // natural shoulder/hip counter-rotation
+  assert.ok(sprint.bankRoll < 0); // rolls into positive turn delta
+  assert.ok(Math.abs(sprint.pelvisSwayX) > 0.01); // lateral hip weight transfer
+  assert.ok(sprint.armAdductL < 0 && sprint.armAdductR > 0); // shoulder clearance
+  assert.ok(Math.abs(sprint.forearmTwistR) > Math.abs(idle.forearmTwistR));
+
+  const airborne = computeGaitKinematics(0.8, 1.0, 5.2, 0, false, 1.0);
+  assert.ok(airborne.kneeFlexL > 0.5 && airborne.anklePitchL < 0);
+
+  const landed = computeGaitKinematics(0, 0, 0, 0, true, 0.5, 0.9);
+  assert.ok(landed.kneeFlexL > idle.kneeFlexL + 0.4);
+  assert.ok(landed.pelvisBob < idle.pelvisBob - 0.1);
+  assert.ok(landed.spinePitch < idle.spinePitch - 0.15);
+});
+
+test('computeFacialExpressionState and computeFingerCurlTargets respond to talking, combat, and idle blinking', () => {
+  const talking = computeFacialExpressionState({
+    elapsedSec: 1.25,
+    seedPhase: 0,
+    hpPct: 90,
+    inCombat: false,
+    isTalking: true,
+    isAttacking: false,
+    hitFlinch: 0,
+    targetYawOffset: 0.2,
+  });
+  assert.ok(talking.jawOpen >= 0.05 && talking.lipPart >= 0.08);
+  assert.ok(Math.abs(talking.eyeYaw) <= 0.28);
+  assert.ok(talking.mouthSmile > 0.05);
+
+  const combatHit = computeFacialExpressionState({
+    elapsedSec: 0.5,
+    seedPhase: 0,
+    hpPct: 25,
+    inCombat: true,
+    isTalking: false,
+    isAttacking: true,
+    hitFlinch: 0.8,
+  });
+  assert.ok(combatHit.browTilt < -0.2);
+  assert.ok(combatHit.blinkAmount >= 0.8);
+  assert.ok(combatHit.mouthSmile < -0.2);
+
+  const fist = computeFingerCurlTargets('attack', 1.0);
+  const open = computeFingerCurlTargets('crane', 1.0);
+  assert.ok(fist.rightFingersCurl > open.rightFingersCurl + 0.8);
+  assert.ok(fist.rightIndexCurl > open.rightIndexCurl + 1.0);
+  assert.ok(fist.leftTipCurl > open.leftTipCurl);
+  assert.ok(fist.npcRightTipCurl > open.npcRightTipCurl);
+  assert.ok(open.spreadAngle > fist.spreadAngle);
+
+  const yagaBuff = computeCrewFieldBuff('yaga');
+  const grandpaBuff = computeCrewFieldBuff('grandpa');
+  const nailBuff = computeCrewFieldBuff('nail');
+  assert.ok(yagaBuff.hpRestore > grandpaBuff.hpRestore);
+  assert.ok(grandpaBuff.energyRestore > yagaBuff.energyRestore);
+  assert.ok(nailBuff.akBonus > yagaBuff.akBonus);
+});
+
 
 

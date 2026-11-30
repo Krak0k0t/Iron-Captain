@@ -141,6 +141,38 @@ export interface UiStrings {
   tickerLabel: string;
   rigBalanceTitle: string;
   rigBalanceDesc: string;
+  musicPlayerTitle: string;
+  musicCarousel: string;
+  musicRepoMissingHint: string;
+  musicCheckRepoBtn: string;
+  musicPlayingTag: string;
+  musicPausedTag: string;
+  ammoRound: string;
+  ammoChain: string;
+  ammoGrape: string;
+  ammoBeacon: string;
+  ammoRoundDesc: string;
+  ammoChainDesc: string;
+  ammoGrapeDesc: string;
+  ammoBeaconDesc: string;
+  ammoWheelBtn: string;
+  mobileSkillsDrawer: string;
+  fireBtn: string;
+  uiScaleLabel: string;
+  highContrastLabel: string;
+  highContrastHint: string;
+  radialHint: string;
+  minimapLabel: string;
+  nextPageBtn: string;
+  prevPageBtn: string;
+  autoModeMobileTag: string;
+  autoModeDesktopTag: string;
+  emergencyQuestTag: string;
+  emergencyDoneTag: string;
+  emergencyExpiredTag: string;
+  radioInterceptTag: string;
+  radioExpandBtn: string;
+  radioCollapseBtn: string;
 }
 
 const EN: UiStrings = {
@@ -259,6 +291,38 @@ const EN: UiStrings = {
   tickerLabel: 'TWIN-4',
   rigBalanceTitle: 'HOIST BALANCE RIG',
   rigBalanceDesc: 'Hold balance in the green zone [E] or drop [1] cleanly',
+  musicPlayerTitle: 'Polina L. Tape Deck',
+  musicCarousel: 'Carousel',
+  musicRepoMissingHint: 'Add the 6 .ogg tracks to public/audio/ or make Krak0k0t/Iron-Captain public to stream.',
+  musicCheckRepoBtn: 'Retry Stream',
+  musicPlayingTag: 'PLAYING',
+  musicPausedTag: 'PAUSED',
+  ammoRound: 'Round',
+  ammoChain: 'Chain',
+  ammoGrape: 'Grape',
+  ammoBeacon: 'Beacon',
+  ammoRoundDesc: 'Piercing 1.25x slug strike with extended gauntlet reach.',
+  ammoChainDesc: 'Voltaic arc jumping from primary target to 2 nearby hostiles.',
+  ammoGrapeDesc: 'Wide-cone shrapnel blast hitting all frontal threats + heavy knockback.',
+  ammoBeaconDesc: 'Sonic decoy flare pulse that disrupts sensors and chains shockwave stun.',
+  ammoWheelBtn: 'Ordnance',
+  mobileSkillsDrawer: 'Rig Skills',
+  fireBtn: 'FIRE',
+  uiScaleLabel: 'UI Scale',
+  highContrastLabel: 'High Contrast Mode',
+  highContrastHint: 'Solid opaque HUD plates & sharp borders for high legibility',
+  radialHint: 'Hold [Q] Ordnance · [Tab] Command Deck',
+  minimapLabel: 'RADAR',
+  nextPageBtn: 'Next',
+  prevPageBtn: 'Back',
+  autoModeMobileTag: 'Auto UI: Mobile Touch',
+  autoModeDesktopTag: 'Auto UI: PC Mouse & Keyboard',
+  emergencyQuestTag: 'EMERGENCY',
+  emergencyDoneTag: 'CONTAINED',
+  emergencyExpiredTag: 'VENTED',
+  radioInterceptTag: 'POLINA L. RADIO',
+  radioExpandBtn: 'Open',
+  radioCollapseBtn: 'Hide',
 };
 
 const RU: UiStrings = {
@@ -378,6 +442,38 @@ const RU: UiStrings = {
   tickerLabel: 'БЛИЗНЕЦ-4',
   rigBalanceTitle: 'БАЛАНС КРАНА',
   rigBalanceDesc: 'Держи груз в зелёной зоне [E] и сбрасывай [1] без перекоса',
+  musicPlayerTitle: 'Магнитофон «Полины Л.»',
+  musicCarousel: 'Карусель',
+  musicRepoMissingHint: 'Положите 6 .ogg-треков в public/audio/ или откройте доступ к Krak0k0t/Iron-Captain.',
+  musicCheckRepoBtn: 'Проверить поток',
+  musicPlayingTag: 'ИГРАЕТ',
+  musicPausedTag: 'ПАУЗА',
+  ammoRound: 'Бронебой',
+  ammoChain: 'Цепь',
+  ammoGrape: 'Картечь',
+  ammoBeacon: 'Маяк',
+  ammoRoundDesc: 'Бронебойный импульс 1.25x с увеличенной дальностью удара.',
+  ammoChainDesc: 'Дуговой разряд, перескакивающий на 2 ближайшие цели.',
+  ammoGrapeDesc: 'Широкий конус шрапнели с мощным отбрасыванием по фронту.',
+  ammoBeaconDesc: 'Звуковой маяк-приманка: глушит датчики врагов и пускает импульс.',
+  ammoWheelBtn: 'Заряд',
+  mobileSkillsDrawer: 'Навыки',
+  fireBtn: 'ОГОНЬ',
+  uiScaleLabel: 'Масштаб интерфейса',
+  highContrastLabel: 'Высокая контрастность',
+  highContrastHint: 'Непрозрачные чёрные подложки HUD и усиленные контуры',
+  radialHint: 'Зажмите [Q] Заряды · [Tab] Мостик',
+  minimapLabel: 'РАДАР',
+  nextPageBtn: 'Далее',
+  prevPageBtn: 'Назад',
+  autoModeMobileTag: 'Авто-UI: Мобильный (тач)',
+  autoModeDesktopTag: 'Авто-UI: ПК (мышь и клавиатура)',
+  emergencyQuestTag: 'АВАРИЯ',
+  emergencyDoneTag: 'УСТРАНЕНО',
+  emergencyExpiredTag: 'ПРОРВАЛО',
+  radioInterceptTag: 'РАДИО «ПОЛИНЫ Л.»',
+  radioExpandBtn: 'Открыть',
+  radioCollapseBtn: 'Скрыть',
 };
 
 const OVERRIDES: Partial<Record<LanguageCode, Partial<UiStrings>>> = {
@@ -409,6 +505,8 @@ const OVERRIDES: Partial<Record<LanguageCode, Partial<UiStrings>>> = {
     skillSlam: 'Противага',
     skillInteract: 'Взаємодія',
     skillJump: 'Стрибок',
+    nextPageBtn: 'Далі',
+    prevPageBtn: 'Назад',
   },
   fr: {
     gameTitle: 'CAPITAINE DE FER',

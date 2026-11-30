@@ -3,6 +3,7 @@ import type {
   AuctionLot,
   ChapterDefinition,
   ChapterId,
+  CrewRadioIntercept,
   DialogueNode,
   EndingId,
   PartyMemberId,
@@ -1450,6 +1451,93 @@ export const REAL_WORLD_ALERTS = [
     bodyEn: 'Trial countdown active: 900/mo auto-debit triggers after day 50 unless Profit-Gateway clears.',
     bodyRu: 'Пробный доступ тикает: с 51-го дня списание 900/мес, если Профит-шлюз не закроет счёт.',
     kind: 'insurance' as const,
+  },
+];
+
+export const CREW_RADIO_INTERCEPTS: CrewRadioIntercept[] = [
+  {
+    id: 'radio_polina_prolog',
+    chapterId: 'prolog',
+    speaker: 'yaga',
+    freq: '142.8 MHz',
+    callsignEn: 'YAGA · POLINA L. BRIDGE',
+    callsignRu: 'ЯГА · МОСТИК «ПОЛИНЫ Л.»',
+    summaryEn: 'Check Wardens’ blind side — flank or drop iron.',
+    summaryRu: 'Бей Стражей в борт или кран-балкой.',
+    transcriptEn:
+      'Artem, those Duty-Bot Wardens lock their Aegis plates forward. Circle past their shoulder or shatter the shield with Crane Moment [1] / Overcharge.',
+    transcriptRu:
+      'Артём, у Стражей щит Эгида держит фронт. Заходи им за спину или ломай стойку Кран-моментом [1] / Перегрузкой.',
+  },
+  {
+    id: 'radio_grandpa_crane',
+    chapterId: '1_2',
+    speaker: 'grandpa',
+    freq: '144.2 MHz',
+    callsignEn: 'GRANDPA · GANTRY DECK',
+    callsignRu: 'ДЕД · ПОСТ КРАНА',
+    summaryEn: 'Gantry counterweight trick & emergency valves.',
+    summaryRu: 'Трюк с противовесом и аварийные клапаны.',
+    transcriptEn:
+      'Listen up, loader: keep the hoist balance inside the green bracket before dropping [1]. If an emergency valve leaks on the pier, cap it before the timer bleeds out!',
+    transcriptRu:
+      'Слушай, грузчик: держи баланс стропы в зелёной зоне перед сбросом [1]. Если на пирсе рванёт аварийный клапан — глуши его до конца таймера!',
+  },
+  {
+    id: 'radio_nail_swarm',
+    chapterId: '1_3',
+    speaker: 'nail',
+    freq: '145.6 MHz',
+    callsignEn: 'NAIL · MOORING LINE',
+    callsignRu: 'ГВОЗДЬ · ШВАРТОВНЫЙ ПОСТ',
+    summaryEn: 'Chain ordnance shreds circling Skimmer drones.',
+    summaryRu: 'Цепной заряд отлично жжёт рой Скиммеров.',
+    transcriptEn:
+      'Switch to Chain [Q] when two Skimmers orbit the crates. One clean arc jumps straight through their ducted rotors and grounds them.',
+    transcriptRu:
+      'Переключайся на «Цепь» [Q], когда пара Скиммеров кружит у ящиков. Один точный разряд прошивает их винты насквозь.',
+  },
+  {
+    id: 'radio_ledger_margin',
+    chapterId: '2_1',
+    speaker: 'ledger',
+    freq: '146.4 MHz',
+    callsignEn: 'LEDGER · POLINA L. LEDGER DESK',
+    callsignRu: 'ГРОССБУХ · КАЗНАЧЕЙСТВО',
+    summaryEn: 'Lock AK to Real early; auction spikes hit every wave.',
+    summaryRu: 'Фиксируй АК в реал заранее — ставки скачут.',
+    transcriptEn:
+      'Profit-Gateway takes 15%, yes, but locked Real AK cannot be frozen by an Atlas audit. Hit [Tab] between waves and skim condemned hulls while Stake is low.',
+    transcriptRu:
+      'Профит-шлюз берёт 15%, да, но зафиксированный реал Атлас не заморозит. Жми [Tab] между волнами и забирай списанные баржи, пока Ставка не взлетела.',
+  },
+  {
+    id: 'radio_theo_telemetry',
+    chapterId: '3_1',
+    speaker: 'theo',
+    freq: '148.0 MHz',
+    callsignEn: 'THEO · ABYSSAL PACKET',
+    callsignRu: 'ТЕО · ПАКЕТ ГЛУБОКОВОДЬЯ',
+    summaryEn: 'Twin-4 tax-hunters ignore agro-hull signatures.',
+    summaryRu: 'Ищейки Близнеца-4 слепы к агро-контейнерам.',
+    transcriptEn:
+      'Packet sniffers only flag combat hulls! Route the salvage manifest inside Polina L.’s grain ballast and watch Centurion patrols walk right past.',
+    transcriptRu:
+      'Снифферы бьют тревогу только по боевым корпусам! Прячь манифест в зерновой балласт «Полины Л.», и патруль «Центуриона» пройдёт мимо.',
+  },
+  {
+    id: 'radio_yaga_final',
+    chapterId: '4_1',
+    speaker: 'yaga',
+    freq: '149.9 MHz',
+    callsignEn: 'YAGA · ZERO MOORING OPEN BAND',
+    callsignRu: 'ЯГА · ОТКРЫТЫЙ КАНАЛ НУЛЕВОГО',
+    summaryEn: 'Every tug in Twin-4 hears Polina L.’s horn tonight.',
+    summaryRu: 'Сегодня весь флот Близнеца-4 слышит гудок «Полины Л.».',
+    transcriptEn:
+      'No corporate license can silence forty decommissioned tugs moored bow-to-stern. Hold the gantry, Captain—we finish the queue together.',
+    transcriptRu:
+      'Ни одна лицензия не заглушит сорок списанных буксиров в кильватере. Держи кран, капитан — закроем эту смену вместе.',
   },
 ];
 

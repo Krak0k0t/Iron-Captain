@@ -325,6 +325,7 @@ export interface HudSnapshot {
     hpPct: number;
     windup: boolean;
     shieldBroken?: boolean;
+    isTargeted?: boolean;
   }>;
   objectiveMarkers: Array<{
     id: string;

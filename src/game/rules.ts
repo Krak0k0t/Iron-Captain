@@ -833,6 +833,8 @@ export function advanceEmergencyQuest<
   return { ...quest, timeLeftSec: nextTime };
 }
 
+export type LocomotionStance = 'ground' | 'air' | 'flight' | 'swim' | 'fence' | 'shoot';
+
 export interface GaitKinematics {
   hipSwingL: number;
   hipSwingR: number;
@@ -844,6 +846,7 @@ export interface GaitKinematics {
   pelvisRoll: number;
   pelvisYaw: number;
   pelvisSwayX: number;
+  bodyPitch: number;
   spinePitch: number;
   spineTwist: number;
   chestCounterTwist: number;
@@ -861,12 +864,72 @@ export interface GaitKinematics {
   footToeYawL: number;
   footToeYawR: number;
   headStabilizePitch: number;
+  headCounterRoll: number;
+}
+
+export interface PlayerProjectileSpec {
+  count: number;
+  speed: number;
+  spreadRad: number;
+  damage: number;
+  colorHex: number;
+  lifeSec: number;
+  scale: number;
+}
+
+export function computePlayerProjectileSpec(
+  ammo: AmmoType,
+  baseDamage: number,
+): PlayerProjectileSpec {
+  switch (ammo) {
+    case 'chain':
+      return {
+        count: 2,
+        speed: 34,
+        spreadRad: 0.09,
+        damage: Math.max(4, Math.round(baseDamage * 0.42)),
+        colorHex: 0xa3e635,
+        lifeSec: 0.85,
+        scale: 0.9,
+      };
+    case 'grape':
+      return {
+        count: 3,
+        speed: 28,
+        spreadRad: 0.24,
+        damage: Math.max(4, Math.round(baseDamage * 0.34)),
+        colorHex: 0xef4444,
+        lifeSec: 0.62,
+        scale: 0.85,
+      };
+    case 'beacon':
+      return {
+        count: 2,
+        speed: 31,
+        spreadRad: 0.12,
+        damage: Math.max(4, Math.round(baseDamage * 0.4)),
+        colorHex: 0x38bdf8,
+        lifeSec: 0.95,
+        scale: 1.0,
+      };
+    case 'round':
+    default:
+      return {
+        count: 1,
+        speed: 40,
+        spreadRad: 0.0,
+        damage: Math.max(6, Math.round(baseDamage * 0.72)),
+        colorHex: 0xff8c38,
+        lifeSec: 0.9,
+        scale: 1.12,
+      };
+  }
 }
 
 /**
- * Pure 10-pass biomechanical locomotion solver:
- * blends idle weight-shift -> natural heel-toe walk -> sprint run cycle with spine-pelvis
- * counter-rotation, turn banking roll, and airborne tuck.
+ * Pure 50-pass biomechanical locomotion solver:
+ * blends idle weight-shift -> multi-harmonic heel-toe walk -> sprint run cycle -> jump takeoff/apex/landing ->
+ * hydrogen thruster flight glide -> harbor swimming crawl strokes -> boarding cutlass fencing -> ordnance shooting.
  */
 export function computeGaitKinematics(
   speedNorm: number,
@@ -876,6 +939,8 @@ export function computeGaitKinematics(
   onGround: boolean,
   elapsedSec: number,
   landingCompression = 0,
+  stance?: LocomotionStance,
+  actionPhase = 0,
 ): GaitKinematics {
   const spd = clamp(speedNorm, 0, 1.35);
   const lc = onGround ? clamp(landingCompression, 0, 1) : 0;
@@ -883,75 +948,201 @@ export function computeGaitKinematics(
   const moveWeight = clamp(spd / 0.35, 0, 1);
   const s = Math.sin(walkPhase);
   const c = Math.cos(walkPhase);
-
-  // Idle subtle breathing & weight shift when stationary
+  const s2 = Math.sin(walkPhase * 2);
+  const resolvedStance: LocomotionStance = stance ?? (onGround ? 'ground' : 'air');
   const breath = Math.sin(elapsedSec * 2.1);
-  const weightShift = Math.sin(elapsedSec * 0.95) * 0.035 * (1 - moveWeight);
+  const weightShift = Math.sin(elapsedSec * 0.95) * 0.038 * (1 - moveWeight);
 
-  // Stride amplitude scales smoothly from walk to energetic sprint
-  const strideAmp = (0.48 + runWeight * 0.34) * moveWeight;
-  const hipSwingL = (onGround ? s * strideAmp : clamp(-verticalVel * 0.03, -0.35, 0.32) + 0.18) - lc * 0.24;
-  const hipSwingR = (onGround ? -s * strideAmp : clamp(-verticalVel * 0.03, -0.35, 0.32) - 0.14) - lc * 0.24;
+  // Swim locomotion: horizontal float, rhythmic freestyle arm strokes & alternating flutter kicks + breathing roll
+  if (resolvedStance === 'swim') {
+    const strokePhase = elapsedSec * (3.2 + moveWeight * 4.4);
+    const stS = Math.sin(strokePhase);
+    const stC = Math.cos(strokePhase);
+    const kickPhase = strokePhase * 1.85;
+    const flutter = Math.sin(kickPhase);
+    const bankRoll = clamp(-turnDeltaRad * 0.42, -0.28, 0.28);
+    const bodyPitch = -1.14 + Math.sin(elapsedSec * 2.4) * 0.045;
+    return {
+      hipSwingL: flutter * (0.28 + moveWeight * 0.26) - 0.12,
+      hipSwingR: -flutter * (0.28 + moveWeight * 0.26) - 0.12,
+      kneeFlexL: 0.22 + Math.max(0, -flutter) * 0.38,
+      kneeFlexR: 0.22 + Math.max(0, flutter) * 0.38,
+      anklePitchL: -0.46 - flutter * 0.2,
+      anklePitchR: -0.46 + flutter * 0.2,
+      pelvisBob: Math.sin(elapsedSec * 2.6) * 0.048,
+      pelvisRoll: stS * 0.2 * (0.35 + moveWeight * 0.65),
+      pelvisYaw: stC * 0.16 * (0.35 + moveWeight * 0.65),
+      pelvisSwayX: stS * 0.032,
+      bodyPitch,
+      spinePitch: 0.18,
+      spineTwist: -stC * 0.16,
+      chestCounterTwist: stC * 0.28,
+      bankRoll,
+      armSwingL: -1.42 + stS * (0.74 + moveWeight * 0.66),
+      armSwingR: -1.42 - stS * (0.74 + moveWeight * 0.66),
+      armAdductL: -0.28 - Math.max(0, stC) * 0.24,
+      armAdductR: 0.28 + Math.max(0, -stC) * 0.24,
+      forearmTwistL: stS * 0.34,
+      forearmTwistR: -stS * 0.34,
+      shoulderShrugL: 0.025 + Math.max(0, stS) * 0.022,
+      shoulderShrugR: 0.025 + Math.max(0, -stS) * 0.022,
+      elbowFlexL: -0.34 - Math.max(0, -stC) * 0.74,
+      elbowFlexR: -0.34 - Math.max(0, stC) * 0.74,
+      footToeYawL: 0.05,
+      footToeYawR: -0.05,
+      headStabilizePitch: 0.92 + Math.sin(strokePhase) * 0.06,
+      headCounterRoll: -bankRoll * 0.55 - stS * 0.15,
+    };
+  }
 
-  // Knee bends deeply during swing recovery, lightly cushions stance, and absorbs heavy landings
-  const swingRecoverL = Math.max(0, -c) * 0.55 + Math.max(0, -s) * 0.48;
-  const swingRecoverR = Math.max(0, c) * 0.55 + Math.max(0, s) * 0.48;
-  const kneeFlexL =
+  // Flight / Hydrogen Thruster Hover-Glide: streamlined forward pitch, swept legs & aerodynamic arm trim
+  if (resolvedStance === 'flight') {
+    const hoverOsc = Math.sin(elapsedSec * 4.2);
+    const bankRoll = clamp(-turnDeltaRad * 0.72, -0.42, 0.42);
+    const bodyPitch = -0.38 - moveWeight * 0.54;
+    return {
+      hipSwingL: 0.22 + hoverOsc * 0.08 + moveWeight * 0.18,
+      hipSwingR: 0.36 - hoverOsc * 0.08 + moveWeight * 0.18,
+      kneeFlexL: 0.34 + (1 - moveWeight) * 0.26,
+      kneeFlexR: 0.58 + (1 - moveWeight) * 0.18,
+      anklePitchL: -0.44,
+      anklePitchR: -0.48,
+      pelvisBob: hoverOsc * 0.036,
+      pelvisRoll: bankRoll * 0.36,
+      pelvisYaw: 0,
+      pelvisSwayX: 0,
+      bodyPitch,
+      spinePitch: -0.14 - moveWeight * 0.08,
+      spineTwist: 0,
+      chestCounterTwist: 0,
+      bankRoll,
+      armSwingL: 0.38 + moveWeight * 0.24 + hoverOsc * 0.05,
+      armSwingR: 0.32 + moveWeight * 0.24 - hoverOsc * 0.05,
+      armAdductL: -0.32 - moveWeight * 0.12,
+      armAdductR: 0.32 + moveWeight * 0.12,
+      forearmTwistL: 0.18,
+      forearmTwistR: -0.18,
+      shoulderShrugL: 0.02,
+      shoulderShrugR: 0.02,
+      elbowFlexL: -0.42,
+      elbowFlexR: -0.46,
+      footToeYawL: 0.04,
+      footToeYawR: -0.04,
+      headStabilizePitch: -bodyPitch * 0.78 + 0.12,
+      headCounterRoll: -bankRoll * 0.48,
+    };
+  }
+
+  // Stride amplitude scales smoothly from walk to energetic sprint with natural heel-strike & toe-off harmonics
+  const strideAmp = (0.48 + runWeight * 0.36) * moveWeight;
+  const airTakeoff = clamp(verticalVel * 0.038, -0.42, 0.42);
+  let hipSwingL = (onGround ? s * strideAmp + s2 * 0.045 * moveWeight : airTakeoff + 0.22) - lc * 0.24;
+  let hipSwingR = (onGround ? -s * strideAmp - s2 * 0.045 * moveWeight : airTakeoff - 0.18) - lc * 0.24;
+
+  // Double-peak knee flexion: crisp swing clearance + subtle mid-stance shock absorption
+  const swingRecoverL = Math.max(0, -c) * 0.56 + Math.max(0, -s) * 0.48;
+  const swingRecoverR = Math.max(0, c) * 0.56 + Math.max(0, s) * 0.48;
+  const midStanceDipL = Math.max(0, s) * (1 - Math.abs(c)) * 0.14;
+  const midStanceDipR = Math.max(0, -s) * (1 - Math.abs(c)) * 0.14;
+  let kneeFlexL =
     (onGround
-      ? (0.06 + swingRecoverL * (0.65 + runWeight * 0.42)) * moveWeight + 0.05 * (1 - moveWeight)
-      : 0.62) +
+      ? (0.06 + (swingRecoverL + midStanceDipL) * (0.65 + runWeight * 0.42)) * moveWeight + 0.05 * (1 - moveWeight)
+      : verticalVel > 2.2
+        ? 0.58
+        : 0.72) +
     lc * 0.62;
-  const kneeFlexR =
+  let kneeFlexR =
     (onGround
-      ? (0.06 + swingRecoverR * (0.65 + runWeight * 0.42)) * moveWeight + 0.05 * (1 - moveWeight)
-      : 0.48) +
+      ? (0.06 + (swingRecoverR + midStanceDipR) * (0.65 + runWeight * 0.42)) * moveWeight + 0.05 * (1 - moveWeight)
+      : verticalVel > 2.2
+        ? 0.78
+        : 0.46) +
     lc * 0.62;
 
-  // Heel-strike (toe up when forward), push-off plantarflexion, and landing ankle dorsiflexion
-  const anklePitchL = onGround
-    ? clamp(-s * 0.36 * moveWeight + Math.max(0, c) * 0.14 * moveWeight + lc * 0.26, -0.48, 0.58)
-    : -0.25;
-  const anklePitchR = onGround
-    ? clamp(s * 0.36 * moveWeight + Math.max(0, -c) * 0.14 * moveWeight + lc * 0.26, -0.48, 0.58)
-    : -0.2;
+  // Heel-strike dorsiflexion followed by forceful toe push-off
+  let anklePitchL = onGround
+    ? clamp(-s * 0.36 * moveWeight + Math.max(0, c) * 0.16 * moveWeight - Math.max(0, -c) * 0.1 * moveWeight + lc * 0.26, -0.52, 0.58)
+    : verticalVel > 1.0
+      ? -0.36
+      : 0.14;
+  let anklePitchR = onGround
+    ? clamp(s * 0.36 * moveWeight + Math.max(0, -c) * 0.16 * moveWeight - Math.max(0, c) * 0.1 * moveWeight + lc * 0.26, -0.52, 0.58)
+    : verticalVel > 1.0
+      ? -0.3
+      : 0.12;
 
-  // Double-frequency vertical center-of-mass bounce + heavy iron landing compression drop
-  const pelvisBob =
+  let pelvisBob =
     (onGround
-      ? (Math.abs(s) * (0.055 + runWeight * 0.045) - 0.018 * moveWeight) * moveWeight + breath * 0.018 * (1 - moveWeight)
+      ? (Math.abs(s) * (0.056 + runWeight * 0.048) - 0.018 * moveWeight) * moveWeight + breath * 0.018 * (1 - moveWeight)
       : clamp(verticalVel * 0.008, -0.04, 0.04)) -
     lc * 0.16;
 
-  // Natural hip list, lateral weight-transfer sway & yaw torsion balanced by counter-rotating upper chest
-  const pelvisRoll = (onGround ? s * 0.055 * moveWeight : 0) + weightShift;
-  const pelvisYaw = onGround ? s * (0.08 + runWeight * 0.05) * moveWeight : 0;
+  const pelvisRoll = (onGround ? s * 0.058 * moveWeight : 0) + weightShift;
+  let pelvisYaw = onGround ? s * (0.085 + runWeight * 0.052) * moveWeight : 0;
   const pelvisSwayX = (onGround ? -s * (0.028 + runWeight * 0.012) * moveWeight : 0) - weightShift * 0.52;
-  const spineTwist = -pelvisYaw * 0.55;
-  const chestCounterTwist = -pelvisYaw * 0.85;
+  let spineTwist = -pelvisYaw * 0.55;
+  let chestCounterTwist = -pelvisYaw * 0.85;
 
-  // Forward athletic lean on acceleration/sprint/landing + lateral roll into turns
-  const spinePitch = -(0.045 + runWeight * 0.16) * moveWeight - breath * 0.012 * (1 - moveWeight) - lc * 0.22;
-  const bankRoll = clamp(-turnDeltaRad * (0.45 + runWeight * 0.35), -0.28, 0.28);
+  let spinePitch = -(0.045 + runWeight * 0.17) * moveWeight - breath * 0.012 * (1 - moveWeight) - lc * 0.22;
+  const bankRoll = clamp(-turnDeltaRad * (0.48 + runWeight * 0.36), -0.3, 0.3);
 
-  // Opposite-phase arm pump, shoulder adduction clearance, clavicle breath/sprint heave & forearm pronation
-  const armAmp = (0.42 + runWeight * 0.44) * moveWeight;
-  const armSwingL = (onGround ? -s * armAmp : -0.45) + breath * 0.025 * (1 - moveWeight) + lc * 0.24;
-  const armSwingR = (onGround ? s * armAmp : 0.35) + breath * 0.025 * (1 - moveWeight) + lc * 0.24;
-  const armAdductL = -0.075 - runWeight * 0.045 * moveWeight + Math.max(0, -s) * 0.04 * moveWeight - lc * 0.12;
-  const armAdductR = 0.075 + runWeight * 0.045 * moveWeight - Math.max(0, s) * 0.04 * moveWeight + lc * 0.12;
-  const forearmTwistL = (onGround ? -s * (0.14 + runWeight * 0.12) * moveWeight : 0.12) + 0.06;
-  const forearmTwistR = (onGround ? s * (0.14 + runWeight * 0.12) * moveWeight : -0.12) - 0.06;
-  const shoulderShrugL = breath * 0.012 * (1 - moveWeight) + (onGround ? Math.max(0, -s) * 0.014 * moveWeight : 0.02) - lc * 0.015;
-  const shoulderShrugR = breath * 0.012 * (1 - moveWeight) + (onGround ? Math.max(0, s) * 0.014 * moveWeight : 0.02) - lc * 0.015;
-  const elbowFlexL = -0.22 - (0.34 + runWeight * 0.52) * moveWeight - Math.max(0, -s) * 0.28 * moveWeight - lc * 0.26;
-  const elbowFlexR = -0.26 - (0.38 + runWeight * 0.52) * moveWeight - Math.max(0, s) * 0.28 * moveWeight - lc * 0.26;
+  const armAmp = (0.44 + runWeight * 0.45) * moveWeight;
+  let armSwingL = (onGround ? -s * armAmp : -0.58) + breath * 0.025 * (1 - moveWeight) + lc * 0.24;
+  let armSwingR = (onGround ? s * armAmp : 0.42) + breath * 0.025 * (1 - moveWeight) + lc * 0.24;
+  let armAdductL = -0.075 - runWeight * 0.045 * moveWeight + Math.max(0, -s) * 0.04 * moveWeight - lc * 0.12;
+  let armAdductR = 0.075 + runWeight * 0.045 * moveWeight - Math.max(0, s) * 0.04 * moveWeight + lc * 0.12;
+  let forearmTwistL = (onGround ? -s * (0.14 + runWeight * 0.12) * moveWeight : 0.12) + 0.06;
+  let forearmTwistR = (onGround ? s * (0.14 + runWeight * 0.12) * moveWeight : -0.12) - 0.06;
+  const shoulderShrugL = breath * 0.012 * (1 - moveWeight) + (onGround ? Math.max(0, -s) * 0.015 * moveWeight : 0.02) - lc * 0.015;
+  const shoulderShrugR = breath * 0.012 * (1 - moveWeight) + (onGround ? Math.max(0, s) * 0.015 * moveWeight : 0.02) - lc * 0.015;
+  let elbowFlexL = -0.22 - (0.34 + runWeight * 0.52) * moveWeight - Math.max(0, -s) * 0.28 * moveWeight - lc * 0.26;
+  let elbowFlexR = -0.26 - (0.38 + runWeight * 0.52) * moveWeight - Math.max(0, s) * 0.28 * moveWeight - lc * 0.26;
 
-  // Natural slight toe-out stance & mid-swing clearance yaw
-  const footToeYawL = 0.065 + (onGround ? s * 0.035 * moveWeight : 0.04);
-  const footToeYawR = -0.065 - (onGround ? -s * 0.035 * moveWeight : 0.04);
+  let footToeYawL = 0.065 + (onGround ? s * 0.035 * moveWeight : 0.04);
+  let footToeYawR = -0.065 - (onGround ? -s * 0.035 * moveWeight : 0.04);
 
-  // Vestibulo-ocular head pitch compensation so head keeps horizon steady while torso leans forward
+  // Fencing En-Garde & Lunge stance (angled feet, counter-balanced rear arm, braced blade guard)
+  if (resolvedStance === 'fence') {
+    const lunge = clamp(actionPhase, 0, 1);
+    if (moveWeight < 0.25) {
+      hipSwingL = 0.34 + lunge * 0.26;
+      hipSwingR = -0.44 - lunge * 0.34;
+      kneeFlexL = 0.28 + lunge * 0.22;
+      kneeFlexR = 0.44 + lunge * 0.42;
+      anklePitchL = 0.14;
+      anklePitchR = 0.18 + lunge * 0.14;
+      pelvisBob -= 0.08 + lunge * 0.1;
+      footToeYawL = 0.58;
+      footToeYawR = -0.12;
+      pelvisYaw = -0.42;
+      spineTwist = 0.18;
+      chestCounterTwist = 0.28 + lunge * 0.22;
+    }
+    spinePitch -= 0.12 + lunge * 0.14;
+    armSwingL = 0.58 + lunge * 0.32;
+    armAdductL = -0.34;
+    elbowFlexL = -0.78;
+    armSwingR = -0.92 - lunge * 0.52;
+    armAdductR = 0.16;
+    elbowFlexR = -0.48 + lunge * 0.24;
+    forearmTwistR = 0.28;
+  } else if (resolvedStance === 'shoot') {
+    // Shooting stance: two-handed/braced aiming posture + crisp recoil kickback
+    const recoil = clamp(actionPhase, 0, 1);
+    spinePitch -= 0.08 - recoil * 0.12;
+    chestCounterTwist -= 0.22;
+    armSwingR = -1.38 + recoil * 0.36;
+    armAdductR = 0.08;
+    elbowFlexR = -0.22 - recoil * 0.18;
+    forearmTwistR = -0.12;
+    armSwingL = -0.72 + recoil * 0.15;
+    armAdductL = -0.22;
+    elbowFlexL = -0.82;
+    forearmTwistL = 0.26;
+  }
+
   const headStabilizePitch = -spinePitch * 0.65;
+  const headCounterRoll = -bankRoll * 0.42;
 
   return {
     hipSwingL,
@@ -964,6 +1155,7 @@ export function computeGaitKinematics(
     pelvisRoll,
     pelvisYaw,
     pelvisSwayX,
+    bodyPitch: 0,
     spinePitch,
     spineTwist,
     chestCounterTwist,
@@ -981,6 +1173,7 @@ export function computeGaitKinematics(
     footToeYawL,
     footToeYawR,
     headStabilizePitch,
+    headCounterRoll,
   };
 }
 
@@ -1108,7 +1301,7 @@ export interface FingerCurlTargets {
  * open expressive hand with index-to-pinky wave -> poised PDA/tool grip -> tight Pile-Driver combat fist clench.
  */
 export function computeFingerCurlTargets(
-  action: 'idle' | 'move' | 'attack' | 'crane' | 'interact' | 'talk',
+  action: 'idle' | 'move' | 'attack' | 'crane' | 'interact' | 'talk' | 'shoot' | 'fence' | 'swim' | 'flight',
   elapsedSec: number,
   seedPhase = 0,
 ): FingerCurlTargets {
@@ -1127,6 +1320,66 @@ export function computeFingerCurlTargets(
       npcLeftTipCurl: 0.85,
       npcRightTipCurl: 0.9,
       spreadAngle: 0.01,
+    };
+  }
+  if (action === 'shoot') {
+    return {
+      leftFingersCurl: 0.95,
+      leftIndexCurl: 0.88,
+      leftTipCurl: 0.82,
+      leftThumbCurl: 0.65,
+      rightFingersCurl: 1.24,
+      rightIndexCurl: 1.48, // crisp trigger squeeze on ordnance firing
+      rightThumbCurl: 0.82,
+      rightTipCurl: 1.1,
+      npcLeftTipCurl: 0.78,
+      npcRightTipCurl: 0.88,
+      spreadAngle: 0.015,
+    };
+  }
+  if (action === 'fence') {
+    return {
+      leftFingersCurl: 0.34 + wave,
+      leftIndexCurl: 0.16,
+      leftTipCurl: 0.28,
+      leftThumbCurl: 0.24,
+      rightFingersCurl: 1.32,
+      rightIndexCurl: 1.15,
+      rightThumbCurl: 0.94,
+      rightTipCurl: 1.2,
+      npcLeftTipCurl: 0.32,
+      npcRightTipCurl: 0.92,
+      spreadAngle: 0.06,
+    };
+  }
+  if (action === 'swim') {
+    return {
+      leftFingersCurl: 0.16 + wave * 0.4,
+      leftIndexCurl: 0.12,
+      leftTipCurl: 0.14,
+      leftThumbCurl: 0.12,
+      rightFingersCurl: 0.16 - wave * 0.4,
+      rightIndexCurl: 0.12,
+      rightThumbCurl: 0.12,
+      rightTipCurl: 0.14,
+      npcLeftTipCurl: 0.15,
+      npcRightTipCurl: 0.15,
+      spreadAngle: 0.02, // cupped paddle hand
+    };
+  }
+  if (action === 'flight') {
+    return {
+      leftFingersCurl: 0.28 + wave * 0.5,
+      leftIndexCurl: 0.22,
+      leftTipCurl: 0.25,
+      leftThumbCurl: 0.2,
+      rightFingersCurl: 0.3 - wave * 0.5,
+      rightIndexCurl: 0.24,
+      rightThumbCurl: 0.22,
+      rightTipCurl: 0.26,
+      npcLeftTipCurl: 0.25,
+      npcRightTipCurl: 0.25,
+      spreadAngle: 0.05,
     };
   }
   if (action === 'crane') {
@@ -1249,5 +1502,200 @@ export function computeCrewFieldBuff(role: 'yaga' | 'grandpa' | 'nail'): CrewFie
   };
 }
 
+/**
+ * Pure HitStop time-dilation multiplier (50-100ms tactical impact freeze without dropping input/HUD).
+ */
+export function computeHitStopTimeScale(hitstopTimerSec: number): number {
+  return hitstopTimerSec > 0 ? 0.08 : 1.0;
+}
 
+export interface CameraShakeOffsets {
+  posX: number;
+  posY: number;
+  posZ: number;
+  rotPitch: number;
+  rotYaw: number;
+  rotRoll: number;
+}
 
+/**
+ * Pure trauma^2 damped positional & rotational cameraShake impulse generator.
+ * Uses multi-frequency harmonic oscillators + subtle micro-jitter for crisp weight without motion sickness.
+ */
+export function computeCameraShakeOffsets(trauma: number, elapsedSec: number): CameraShakeOffsets {
+  const t = clamp(trauma, 0, 1);
+  const sq = t * t;
+  if (sq <= 1e-4) {
+    return { posX: 0, posY: 0, posZ: 0, rotPitch: 0, rotYaw: 0, rotRoll: 0 };
+  }
+  const posAmp = sq * 0.42;
+  const rotAmp = sq * 0.036;
+  return {
+    posX: (Math.sin(elapsedSec * 53.1) * 0.65 + Math.cos(elapsedSec * 87.3) * 0.35) * posAmp,
+    posY: (Math.cos(elapsedSec * 61.7) * 0.7 + Math.sin(elapsedSec * 97.9) * 0.3) * posAmp,
+    posZ: Math.sin(elapsedSec * 47.3) * posAmp * 0.45,
+    rotPitch: Math.sin(elapsedSec * 57.4) * rotAmp * 0.75,
+    rotYaw: Math.cos(elapsedSec * 49.2) * rotAmp * 0.55,
+    rotRoll: (Math.sin(elapsedSec * 67.8) * 0.7 + Math.cos(elapsedSec * 103.1) * 0.3) * rotAmp * 1.25,
+  };
+}
+
+export interface ClothStepParams {
+  cols: number;
+  rows: number;
+  curr: Float32Array;
+  prev: Float32Array;
+  restHorizontal: number;
+  restVertical: number;
+  dt: number;
+  windX: number;
+  windY: number;
+  windZ: number;
+  gravity: number;
+  damping: number;
+  floorY: number;
+  iterations?: number;
+}
+
+/**
+ * Pure zero-GC Verlet cloth integration step operating in-place on pre-allocated Float32Arrays.
+ * Row 0 vertices remain pinned to shoulder anchor world positions; remaining vertices respond
+ * to gravity, harbor wind gusts, movement drag, and distance constraints.
+ */
+export function stepVerletClothPoints(params: ClothStepParams): void {
+  const { cols, rows, curr, prev, restHorizontal, restVertical, dt, windX, windY, windZ, gravity, damping, floorY } =
+    params;
+  const clampedDt = clamp(dt, 0.001, 0.035);
+  const dtSq = clampedDt * clampedDt;
+  const total = cols * rows;
+
+  for (let r = 1; r < rows; r++) {
+    const rowWeight = 0.75 + (r / Math.max(1, rows - 1)) * 0.55;
+    for (let c = 0; c < cols; c++) {
+      const i = (r * cols + c) * 3;
+      const cx = curr[i];
+      const cy = curr[i + 1];
+      const cz = curr[i + 2];
+
+      const vx = (cx - prev[i]) * damping;
+      const vy = (cy - prev[i + 1]) * damping;
+      const vz = (cz - prev[i + 2]) * damping;
+
+      prev[i] = cx;
+      prev[i + 1] = cy;
+      prev[i + 2] = cz;
+
+      const gust = Math.sin(cx * 1.4 + cz * 1.1 + r * 0.6) * 0.25 + 1.0;
+      curr[i] = cx + vx + windX * rowWeight * gust * dtSq;
+      curr[i + 1] = cy + vy + (gravity + windY * rowWeight) * dtSq;
+      curr[i + 2] = cz + vz + windZ * rowWeight * gust * dtSq;
+    }
+  }
+
+  const iters = params.iterations ?? 2;
+  const restDiag = Math.hypot(restHorizontal, restVertical);
+
+  const solveLink = (idxA: number, idxB: number, restLen: number, pinA: boolean) => {
+    const ia = idxA * 3;
+    const ib = idxB * 3;
+    const dx = curr[ib] - curr[ia];
+    const dy = curr[ib + 1] - curr[ia + 1];
+    const dz = curr[ib + 2] - curr[ia + 2];
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 1e-6) return;
+    const diff = (dist - restLen) / dist;
+    if (pinA) {
+      curr[ib] -= dx * diff;
+      curr[ib + 1] -= dy * diff;
+      curr[ib + 2] -= dz * diff;
+    } else {
+      const half = diff * 0.5;
+      curr[ia] += dx * half;
+      curr[ia + 1] += dy * half;
+      curr[ia + 2] += dz * half;
+      curr[ib] -= dx * half;
+      curr[ib + 1] -= dy * half;
+      curr[ib + 2] -= dz * half;
+    }
+  };
+
+  for (let iter = 0; iter < iters; iter++) {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c;
+        const pinA = r === 0;
+        if (c + 1 < cols && r > 0) {
+          solveLink(idx, idx + 1, restHorizontal, false);
+        }
+        if (r + 1 < rows) {
+          solveLink(idx, idx + cols, restVertical, pinA);
+          if (c + 1 < cols) {
+            solveLink(idx, idx + cols + 1, restDiag, pinA);
+          }
+          if (c - 1 >= 0) {
+            solveLink(idx, idx + cols - 1, restDiag, pinA);
+          }
+        }
+      }
+    }
+  }
+
+  for (let idx = cols; idx < total; idx++) {
+    const i = idx * 3;
+    if (curr[i + 1] < floorY) {
+      curr[i + 1] = floorY;
+    }
+  }
+}
+
+/**
+ * Computes hero Y-rotation yaw so local -Z faces from (fromX, fromZ) toward (targetX, targetZ).
+ * Falls back to fallbackYaw when distance is negligible.
+ */
+export function computeFacingYawToTarget(
+  fromX: number,
+  fromZ: number,
+  targetX: number,
+  targetZ: number,
+  fallbackYaw: number,
+): number {
+  const dx = targetX - fromX;
+  const dz = targetZ - fromZ;
+  if (dx * dx + dz * dz < 1e-6) return fallbackYaw;
+  return Math.atan2(-dx, -dz);
+}
+
+export interface DirectionalInputState {
+  forward: boolean;
+  backward: boolean;
+  left: boolean;
+  right: boolean;
+}
+
+/**
+ * Computes normalized directional axes (-1..+1) from React/keyboard input flags and virtual touch sticks.
+ */
+export function resolveMovementAxes(params: {
+  reactInput: DirectionalInputState;
+  keyForward: boolean;
+  keyBackward: boolean;
+  keyLeft: boolean;
+  keyRight: boolean;
+  mouseBothRun: boolean;
+  virtualMoveX: number;
+  virtualMoveZ: number;
+}): { fwd: number; right: number } {
+  let fwd = 0;
+  let right = 0;
+  if (params.reactInput.forward || params.keyForward || params.mouseBothRun) fwd += 1;
+  if (params.reactInput.backward || params.keyBackward) fwd -= 1;
+  if (params.reactInput.right || params.keyRight) right += 1;
+  if (params.reactInput.left || params.keyLeft) right -= 1;
+
+  if (Math.abs(params.virtualMoveZ) > 0.1) fwd -= params.virtualMoveZ;
+  if (Math.abs(params.virtualMoveX) > 0.1) right += params.virtualMoveX;
+  return {
+    fwd: clamp(fwd, -1, 1),
+    right: clamp(right, -1, 1),
+  };
+}

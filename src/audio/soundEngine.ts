@@ -663,6 +663,50 @@ class SoundEngine {
       osc.stop(now + i * 0.05 + 0.2);
     });
   }
+
+  public playOrdnanceShot(ammo: 'round' | 'chain' | 'grape' | 'beacon'): void {
+    this.unlock();
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = ammo === 'chain' ? 'sawtooth' : ammo === 'beacon' ? 'sine' : 'square';
+    const startF = ammo === 'grape' ? 320 : ammo === 'chain' ? 760 : ammo === 'beacon' ? 620 : 480;
+    osc.frequency.setValueAtTime(startF, now);
+    osc.frequency.exponentialRampToValueAtTime(85, now + 0.14);
+    gain.gain.setValueAtTime(0.13, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.16);
+    this.playNoiseBurst(0.08, ammo === 'grape' ? 1200 : 2300, 0.1);
+  }
+
+  public playCutlassSlash(comboStep: number): void {
+    this.unlock();
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    const base = 520 + comboStep * 90;
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.13);
+    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.15);
+    this.playNoiseBurst(0.09, 2800 + comboStep * 350, 0.09);
+  }
+
+  public playWaterSplash(): void {
+    this.unlock();
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    this.playNoiseBurst(0.16, 950, 0.11);
+  }
 }
 
 export const soundEngine = new SoundEngine();

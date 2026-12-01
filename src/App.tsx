@@ -12,8 +12,9 @@ import {
   unlockLoreEntry,
   unlockRadioIntercept,
   updateFlags,
+  type DirectionalInputState,
 } from './game/rules';
-import { getUi, isRtlLanguage } from './game/i18n';
+import { getLoadingStageLabel, getUi, isRtlLanguage } from './game/i18n';
 import { CHAPTERS, DIALOGUES, INITIAL_AUCTION_LOTS, REAL_WORLD_ALERTS } from './game/storyData';
 import type {
   AmmoType,
@@ -147,6 +148,11 @@ export default function App() {
   const [endingOutcome, setEndingOutcome] = useState<{ type: 'defeat' | 'ending'; endingId?: EndingId } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [loadState, setLoadState] = useState<{ progress: number; stage: string; ready: boolean }>({
+    progress: 0.04,
+    stage: 'textures',
+    ready: false,
+  });
   const deviceType = useDeviceType();
   const isMobile = deviceType === 'mobile';
 
@@ -164,6 +170,19 @@ export default function App() {
   chapterDefRef.current = currentChapterDef;
   const saveRef = useRef(save);
   saveRef.current = save;
+  const inputStateRef = useRef<DirectionalInputState>({
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+  });
+  const controlsActive =
+    mode === 'playing' &&
+    !showHospitalPrologue &&
+    !activeDialogueId &&
+    !showChapters &&
+    !showSettings &&
+    !showCommandDeck;
 
   // Persist save & settings
   useEffect(() => {
@@ -194,20 +213,61 @@ export default function App() {
     document.body.dataset.state = mode;
     document.body.dataset.device = deviceType;
     if (engineRef.current) {
-      const effective3DMode: GameModeState =
-        mode === 'playing' &&
-        !showHospitalPrologue &&
-        !activeDialogueId &&
-        !showChapters &&
-        !showSettings &&
-        !showCommandDeck
-          ? 'playing'
-          : mode === 'title'
-            ? 'title'
-            : 'paused';
+      const effective3DMode: GameModeState = controlsActive ? 'playing' : mode === 'title' ? 'title' : 'paused';
       engineRef.current.setMode(effective3DMode);
+      engineRef.current.setControlsActive(controlsActive);
+      if (!controlsActive) {
+        inputStateRef.current = { forward: false, backward: false, left: false, right: false };
+        engineRef.current.setInputState(inputStateRef.current);
+      }
     }
-  }, [mode, deviceType, showHospitalPrologue, activeDialogueId, showChapters, showSettings, showCommandDeck]);
+  }, [mode, deviceType, controlsActive]);
+
+  // React -> Three.js WASD input bridge (useRef avoids 60Hz re-renders; stops when modals/menus open)
+  useEffect(() => {
+    const syncKeys = () => {
+      engineRef.current?.setInputState(inputStateRef.current);
+    };
+    const updateDirectionalKey = (code: string, down: boolean): boolean => {
+      const kb = settings.keybindings;
+      if (code === kb.moveForward || code === 'ArrowUp') {
+        inputStateRef.current.forward = down;
+        return true;
+      }
+      if (code === kb.moveBackward || code === 'ArrowDown') {
+        inputStateRef.current.backward = down;
+        return true;
+      }
+      if (code === kb.strafeLeft || code === 'ArrowLeft') {
+        inputStateRef.current.left = down;
+        return true;
+      }
+      if (code === kb.strafeRight || code === 'ArrowRight') {
+        inputStateRef.current.right = down;
+        return true;
+      }
+      return false;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!controlsActive || document.activeElement?.tagName === 'INPUT') return;
+      if (updateDirectionalKey(e.code, true)) syncKeys();
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (updateDirectionalKey(e.code, false)) syncKeys();
+    };
+    const onBlur = () => {
+      inputStateRef.current = { forward: false, backward: false, left: false, right: false };
+      syncKeys();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [controlsActive, settings.keybindings]);
 
   // Adaptive PC / Mobile, Active Ordnance & Language sync to 3D engine
   useEffect(() => {
@@ -318,6 +378,14 @@ export default function App() {
             unlockedRadios: unlockRadioIntercept(prev.unlockedRadios, radioId),
             party: applyPartyApproval(prev.party, { [speaker]: 2 }),
           }));
+        },
+        onLoadProgress: (progress, stage) => {
+          const clamped = Math.max(0, Math.min(1, progress));
+          setLoadState({
+            progress: clamped,
+            stage,
+            ready: clamped >= 1 || stage === 'ready',
+          });
         },
       },
     );
@@ -653,6 +721,35 @@ export default function App() {
           }}
         />
       )}
+      {/* Progressive Async Scene & Texture Loading Progress Bar (solid industrial panel, zero backdrop-filter) */}
+      {!loadState.ready && (
+        <div
+          data-testid="loading-overlay"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#080b10] px-6 text-[#edf0f5]"
+          aria-live="polite"
+        >
+          <div className="w-full max-w-md border border-[#f2cb77]/35 bg-[#10141c] p-6 shadow-2xl">
+            <div className="mb-1 text-[11px] font-semibold uppercase tracking-[0.26em] text-[#f2cb77]/80">
+              {ui.gameSubtitle}
+            </div>
+            <h2 className="mb-4 font-serif text-2xl font-bold tracking-[0.08em] text-[#f2cb77]">
+              {ui.gameTitle}
+            </h2>
+            <div className="mb-2 h-2.5 w-full overflow-hidden border border-white/10 bg-[#07090e]">
+              <div
+                data-testid="loading-bar-fill"
+                className="h-full bg-[#f2cb77] transition-[width] duration-150 ease-out"
+                style={{ width: `${Math.round(loadState.progress * 100)}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-xs font-mono text-slate-300">
+              <span>{getLoadingStageLabel(settings.language, loadState.stage)}</span>
+              <span className="font-semibold text-[#f2cb77]">{Math.round(loadState.progress * 100)}%</span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Optional Dendy CRT Scanlines & Vignette */}
       {settings.crtScanlines && (
         <div

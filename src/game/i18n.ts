@@ -791,3 +791,20 @@ export function getUi(lang: LanguageCode): UiStrings {
 export function isRtlLanguage(lang: LanguageCode): boolean {
   return lang === 'ar' || lang === 'fa';
 }
+
+export function getLoadingStageLabel(lang: LanguageCode, stage: string): string {
+  const isRuLike = lang === 'ru' || lang === 'uk';
+  if (stage === 'textures') {
+    return isRuLike ? 'Запекание и кэш PBR-текстур (KTX2 / ImageBitmap)...' : 'Baking & caching PBR textures (KTX2 / ImageBitmap)...';
+  }
+  if (stage === 'environment') {
+    return isRuLike ? 'Калибровка IBL-света и материалов дока...' : 'Calibrating IBL reflections & harbor shaders...';
+  }
+  if (stage === 'models') {
+    return isRuLike ? 'Сборка экзокостюма, плаща и экипажа...' : 'Assembling Exosuit Mk-V, Verlet cape & crew rigs...';
+  }
+  if (stage === 'arena') {
+    return isRuLike ? 'Развёртывание терминала Твин-4...' : 'Deploying Sector Twin-4 harbor bay...';
+  }
+  return isRuLike ? 'Синхронизация нейрошлюза Водород...' : 'Synchronizing Hydrogen Neural Link...';
+}

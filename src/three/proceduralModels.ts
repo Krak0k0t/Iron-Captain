@@ -25,6 +25,8 @@ export interface HeroRig {
   pelvisPivot: THREE.Group;
   spinePivot: THREE.Group;
   chestPivot: THREE.Group;
+  leftPauldronPivot: THREE.Object3D;
+  rightPauldronPivot: THREE.Object3D;
   leftLeg: THREE.Object3D;
   rightLeg: THREE.Object3D;
   leftShinPivot: THREE.Object3D;
@@ -45,11 +47,16 @@ export interface HeroRig {
   rightIndexPivot: THREE.Object3D;
   rightFingerTipPivot: THREE.Object3D;
   rightThumbPivot: THREE.Object3D;
+  bladePivot: THREE.Group;
+  bladeEdgeMat: THREE.MeshStandardMaterial;
+  muzzleFlashMesh: THREE.Mesh;
   headPivot: THREE.Object3D;
   faceRig: FaceRig;
   turbineRotor: THREE.Object3D;
   coreMesh: THREE.Mesh;
   thrusterGlow: THREE.Mesh;
+  leftNozzlePivot: THREE.Object3D;
+  rightNozzlePivot: THREE.Object3D;
   helmetBeam: THREE.Mesh;
   beaconLight: THREE.Mesh;
   shadowDisc: THREE.Mesh;
@@ -108,6 +115,9 @@ export interface EnemyRig {
   eyelidPivot?: THREE.Object3D;
   jawPivot?: THREE.Object3D;
   weaponPivot?: THREE.Object3D;
+  weaponForearmPivot?: THREE.Object3D;
+  aileronLeft?: THREE.Object3D;
+  aileronRight?: THREE.Object3D;
   rotorGroup?: THREE.Object3D;
   shieldMesh?: THREE.Object3D;
   shieldBroken: boolean;
@@ -134,6 +144,8 @@ export interface CrewNpcRig {
   lod: THREE.LOD;
   bodyPivot: THREE.Group;
   pelvisPivot: THREE.Group;
+  coatHemFront: THREE.Object3D;
+  coatHemBack: THREE.Object3D;
   spinePivot: THREE.Group;
   chestPivot: THREE.Group;
   leftLeg: THREE.Object3D;
@@ -191,7 +203,7 @@ export interface ArenaObstacle {
   hitRadius: number;
 }
 
-export function createContactShadow(shadowTex: THREE.CanvasTexture, radius = 0.85): THREE.Mesh {
+export function createContactShadow(shadowTex: THREE.Texture, radius = 0.85): THREE.Mesh {
   const geo = new THREE.CircleGeometry(radius, 20);
   geo.rotateX(-Math.PI / 2);
   const mat = new THREE.MeshBasicMaterial({
@@ -322,7 +334,7 @@ class HeroGeoBatch {
     });
   }
 
-  public flushInto(parent: THREE.Object3D, computeTangents = true): void {
+  public flushInto(parent: THREE.Object3D, computeTangents = false): void {
     for (const [mat, entries] of this.buckets.entries()) {
       if (entries.length === 0) continue;
       const merged = mergeTransformedGeos(entries, computeTangents);
@@ -766,6 +778,7 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
     }
     footBatch.add(hazardPlateMat, new THREE.BoxGeometry(0.248, 0.11, 0.17), 0, -0.03, -0.2);
     footBatch.add(chromeMat, new THREE.BoxGeometry(0.2, 0.095, 0.115), 0, -0.055, 0.155);
+    footBatch.add(trimBrassMat, new THREE.BoxGeometry(0.11, 0.045, 0.085), 0, -0.082, 0.21);
     footBatch.add(chromeMat, new THREE.BoxGeometry(0.06, 0.09, 0.11), side * 0.148, -0.01, -0.02);
     footBatch.add(trimBrassMat, new THREE.CylinderGeometry(0.026, 0.026, 0.05, 6), side * 0.16, -0.01, -0.02, 0, 0, Math.PI / 2);
     footBatch.flushInto(footPivot);
@@ -828,6 +841,10 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
   for (let v = 0; v < 3; v++) {
     const vMat = v === 1 || v === 2 ? hazardPlateMat : chromeMat;
     spineBatch.add(vMat, new THREE.BoxGeometry(0.165, 0.068, 0.145), 0, -0.02 + v * 0.1, 0.255);
+  }
+  for (const s of [-1, 1] as const) {
+    spineBatch.add(chromeMat, new THREE.CylinderGeometry(0.026, 0.032, 0.22, 8), s * 0.255, 0.07, -0.03, 0, 0, s * 0.08);
+    spineBatch.add(trimBrassMat, new THREE.CylinderGeometry(0.036, 0.036, 0.08, 8), s * 0.255, 0.02, -0.03);
   }
   spineBatch.flushInto(spinePivot);
 
@@ -941,15 +958,31 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
       new THREE.Vector3(s * 0.35, -0.18, 0.08),
     ]);
     chestBatch.add(suitMat, new THREE.TubeGeometry(waistCurve, 10, 0.021, 6, false));
-
-    chestBatch.add(armorMat, new THREE.BoxGeometry(0.34, 0.23, 0.46), s * 0.535, 0.4, 0, 0, 0, -s * 0.22);
-    chestBatch.add(hazardPlateMat, new THREE.BoxGeometry(0.38, 0.11, 0.43), s * 0.555, 0.505, 0, 0, 0, -s * 0.24);
-    chestBatch.add(trimBrassMat, new THREE.BoxGeometry(0.125, 0.155, 0.445), s * 0.645, 0.4, 0, 0, 0, -s * 0.24);
-    chestBatch.add(chromeMat, new THREE.CylinderGeometry(0.025, 0.025, 0.04, 6), s * 0.68, 0.45, -0.14, 0, 0, Math.PI / 2);
-    chestBatch.add(chromeMat, new THREE.CylinderGeometry(0.025, 0.025, 0.04, 6), s * 0.68, 0.45, 0.14, 0, 0, Math.PI / 2);
   }
   chestBatch.add(chromeMat, new THREE.CylinderGeometry(0.022, 0.028, 0.17, 8), 0.47, 0.61, 0.12);
+  // Clavicle collar hydraulic struts linking gorget to shoulders
+  for (const s of [-1, 1] as const) {
+    chestBatch.add(chromeMat, new THREE.CylinderGeometry(0.018, 0.022, 0.24, 8), s * 0.34, 0.49, -0.09, 0.18, 0, s * 0.92);
+    chestBatch.add(trimBrassMat, new THREE.CylinderGeometry(0.028, 0.028, 0.07, 8), s * 0.25, 0.51, -0.1, 0.18, 0, s * 0.92);
+  }
   chestBatch.flushInto(chestPivot);
+
+  // Articulated Shoulder Pauldrons (lift dynamically during swim, flight, fencing & crane gestures)
+  const makePauldron = (s: -1 | 1): THREE.Group => {
+    const pPivot = new THREE.Group();
+    pPivot.position.set(s * 0.48, 0.41, 0);
+    const pBatch = new HeroGeoBatch();
+    pBatch.add(armorMat, new THREE.BoxGeometry(0.34, 0.23, 0.46), s * 0.055, -0.01, 0, 0, 0, -s * 0.22);
+    pBatch.add(hazardPlateMat, new THREE.BoxGeometry(0.38, 0.11, 0.43), s * 0.075, 0.095, 0, 0, 0, -s * 0.24);
+    pBatch.add(trimBrassMat, new THREE.BoxGeometry(0.125, 0.155, 0.445), s * 0.165, -0.01, 0, 0, 0, -s * 0.24);
+    pBatch.add(chromeMat, new THREE.CylinderGeometry(0.025, 0.025, 0.04, 6), s * 0.2, 0.04, -0.14, 0, 0, Math.PI / 2);
+    pBatch.add(chromeMat, new THREE.CylinderGeometry(0.025, 0.025, 0.04, 6), s * 0.2, 0.04, 0.14, 0, 0, Math.PI / 2);
+    pBatch.flushInto(pPivot);
+    chestPivot.add(pPivot);
+    return pPivot;
+  };
+  const leftPauldronPivot = makePauldron(-1);
+  const rightPauldronPivot = makePauldron(1);
 
   const coreMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.11, 18), coreMat);
   coreMesh.rotation.x = Math.PI / 2;
@@ -989,14 +1022,26 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
   const thrusterGlow = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.06), thrusterMat);
   thrusterGlow.position.set(0, -0.03, 0.475);
   thrusterGlow.userData.noShadow = true;
-  for (const s of [-1, 1] as const) {
-    const plume = new THREE.Mesh(new THREE.ConeGeometry(0.058, 0.22, 12, 1, true), thrusterMat);
-    plume.rotation.x = Math.PI + 0.22;
-    plume.position.set(s * 0.21, -0.1, 0.035);
-    plume.userData.noShadow = true;
-    thrusterGlow.add(plume);
-  }
   chestPivot.add(thrusterGlow);
+
+  // Articulated Gimballed Dual Hydrogen Backpack Thruster Nozzles (vector dynamically in flight & sprint)
+  const makeNozzle = (s: -1 | 1): THREE.Group => {
+    const nPivot = new THREE.Group();
+    nPivot.position.set(s * 0.21, -0.03, 0.48);
+    const nBell = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.115, 0.14, 14, 1, true), trimBrassMat);
+    nBell.position.set(0, -0.05, 0);
+    const nInner = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.082, 0.11, 10), suitMat);
+    nInner.position.set(0, -0.04, 0);
+    const nPlume = new THREE.Mesh(new THREE.ConeGeometry(0.062, 0.26, 12, 1, true), thrusterMat);
+    nPlume.rotation.x = Math.PI;
+    nPlume.position.set(0, -0.18, 0);
+    nPlume.userData.noShadow = true;
+    nPivot.add(nBell, nInner, nPlume);
+    chestPivot.add(nPivot);
+    return nPivot;
+  };
+  const leftNozzlePivot = makeNozzle(-1);
+  const rightNozzlePivot = makeNozzle(1);
 
   const beaconLight = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), beaconMat);
   beaconLight.position.set(0.47, 0.71, 0.12);
@@ -1034,7 +1079,7 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
     const thumbPivot = new THREE.Group();
 
     if (side === 1) {
-      // Right Arm: Heavy Pile-Driver Power Gauntlet + 3 copper coils + articulated multi-knuckle hand
+      // Right Arm: Heavy Pile-Driver Power Gauntlet + Ordnance Muzzle Barrel + Retractable Boarding Cutlass
       foreBatch.add(armorMat, new THREE.BoxGeometry(0.295, 0.35, 0.315), 0.02, -0.2, -0.04);
       foreBatch.add(hazardPlateMat, new THREE.BoxGeometry(0.325, 0.095, 0.305), 0.02, -0.33, -0.045);
       for (const cy of [-0.11, -0.2, -0.29]) {
@@ -1042,16 +1087,22 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
       }
       foreBatch.add(chromeMat, new THREE.CylinderGeometry(0.032, 0.036, 0.34, 8), 0.135, -0.17, 0.09);
       foreBatch.add(chromeMat, new THREE.CylinderGeometry(0.024, 0.028, 0.3, 8), -0.11, -0.17, 0.09);
+      // Twin-rail Ordnance Emitter Barrel mounted along outer gauntlet ridge
+      foreBatch.add(chromeMat, new THREE.CylinderGeometry(0.032, 0.038, 0.32, 10), 0.145, -0.28, -0.11);
+      foreBatch.add(trimBrassMat, new THREE.CylinderGeometry(0.044, 0.044, 0.055, 10), 0.145, -0.43, -0.11);
       foreBatch.flushInto(forearmPivot);
 
       const coilStrip = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.255, 0.068), gauntletCoreMat);
       coilStrip.position.set(0.162, -0.2, -0.06);
       forearmPivot.add(coilStrip);
 
-      // Palm chassis + twin shock prongs + brass knuckle guard on wristPivot
+      // Palm chassis + twin shock prongs + sculpted knuckle guard & pressure pips on wristPivot
       const palmBatch = new HeroGeoBatch();
       palmBatch.add(suitMat, new THREE.BoxGeometry(0.22, 0.1, 0.18), 0, -0.03, 0);
-      palmBatch.add(trimBrassMat, new THREE.BoxGeometry(0.22, 0.028, 0.05), 0, -0.072, -0.065);
+      palmBatch.add(trimBrassMat, new THREE.BoxGeometry(0.225, 0.032, 0.054), 0, -0.072, -0.068);
+      for (const kx of [-0.075, -0.025, 0.025, 0.075]) {
+        palmBatch.add(chromeMat, new THREE.CylinderGeometry(0.016, 0.016, 0.032, 6), kx, -0.068, -0.095, Math.PI / 2, 0, 0);
+      }
       for (const px of [-0.08, 0.09]) {
         palmBatch.add(chromeMat, new THREE.BoxGeometry(0.048, 0.12, 0.075), px, -0.05, -0.11);
       }
@@ -1159,6 +1210,45 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
   const rightThumbPivot = rightArmRig.thumbPivot;
   chestPivot.add(leftArm, rightArm);
 
+  // Retractable Electro-Steel Boarding Cutlass (extends for fencing combos & parry guard)
+  const bladeEdgeMat = new THREE.MeshStandardMaterial({
+    color: 0xffb347,
+    emissive: 0xea580c,
+    emissiveIntensity: 0.78,
+    metalness: 0.45,
+    roughness: 0.25,
+  });
+  const bladePivot = new THREE.Group();
+  bladePivot.position.set(0.11, -0.36, -0.14);
+  bladePivot.rotation.x = -Math.PI * 0.45;
+  bladePivot.scale.set(1, 0.08, 1);
+  const bladeBatch = new HeroGeoBatch();
+  bladeBatch.add(trimBrassMat, new THREE.BoxGeometry(0.095, 0.032, 0.22), 0, 0.02, 0); // brass D-guard hilt
+  bladeBatch.add(chromeMat, new THREE.BoxGeometry(0.026, 0.92, 0.078), 0, 0.5, -0.01); // brushed steel fuller spine
+  bladeBatch.flushInto(bladePivot, false);
+  const bladeTip = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.2, 4), chromeMat);
+  bladeTip.rotation.y = Math.PI / 4;
+  bladeTip.position.set(0, 1.05, -0.01);
+  const bladeEdge = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.96, 0.024), bladeEdgeMat);
+  bladeEdge.position.set(0, 0.52, -0.052);
+  bladePivot.add(bladeTip, bladeEdge);
+  rightForearmPivot.add(bladePivot);
+
+  // Ordnance Muzzle Flash star attached to right gauntlet emitter barrel
+  const muzzleFlashMat = new THREE.MeshBasicMaterial({
+    color: 0xffae42,
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const muzzleFlashMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), muzzleFlashMat);
+  muzzleFlashMesh.position.set(0.145, -0.49, -0.11);
+  muzzleFlashMesh.scale.set(0.85, 1.65, 0.85);
+  muzzleFlashMesh.visible = false;
+  muzzleFlashMesh.userData.noShadow = true;
+  rightForearmPivot.add(muzzleFlashMesh);
+
   // ------------------------------------------------------------------
   // 4. Articulated Head Pivot (Neck y = +0.56 on chestPivot -> world y = 1.72):
   //    Open-Front Armored Helmet + Visible Articulated FaceRig + Clear Ballistic Visor
@@ -1231,6 +1321,8 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
   const artemHairBatch = new HeroGeoBatch();
   artemHairBatch.add(artemHairMat, new THREE.BoxGeometry(0.18, 0.034, 0.05), 0, 0.275, -0.105, 0.14, 0, -0.08);
   artemHairBatch.add(artemHairMat, new THREE.BoxGeometry(0.075, 0.028, 0.04), -0.06, 0.258, -0.125, 0.22, 0, 0.34);
+  artemHairBatch.add(artemHairMat, new THREE.BoxGeometry(0.024, 0.08, 0.038), -0.118, 0.19, -0.065, 0.08, 0, 0.06);
+  artemHairBatch.add(artemHairMat, new THREE.BoxGeometry(0.024, 0.08, 0.038), 0.118, 0.19, -0.065, 0.08, 0, -0.06);
   artemHairBatch.flushInto(headPivot, false);
 
   // Soft short inner-helmet HUD fill light with natural chiaroscuro facial depth
@@ -1297,6 +1389,8 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
     pelvisPivot,
     spinePivot,
     chestPivot,
+    leftPauldronPivot,
+    rightPauldronPivot,
     leftLeg,
     rightLeg,
     leftShinPivot,
@@ -1317,11 +1411,16 @@ export function createHeroModel(textures: ProceduralTexturePack): HeroRig {
     rightIndexPivot,
     rightFingerTipPivot,
     rightThumbPivot,
+    bladePivot,
+    bladeEdgeMat,
+    muzzleFlashMesh,
     headPivot,
     faceRig,
     turbineRotor,
     coreMesh,
     thrusterGlow,
+    leftNozzlePivot,
+    rightNozzlePivot,
     helmetBeam,
     beaconLight,
     shadowDisc,
@@ -1820,6 +1919,9 @@ export function createEnemyModel(
   let eyelidPivot: THREE.Object3D | undefined;
   let jawPivot: THREE.Object3D | undefined;
   let weaponPivot: THREE.Object3D | undefined;
+  let weaponForearmPivot: THREE.Object3D | undefined;
+  let aileronLeft: THREE.Object3D | undefined;
+  let aileronRight: THREE.Object3D | undefined;
   let rotorGroup: THREE.Object3D | undefined;
   let shieldMesh: THREE.Object3D | undefined;
 
@@ -1984,26 +2086,33 @@ export function createEnemyModel(
     leftArm = lArm;
     leftFingersPivot = lFing;
 
-    // Right Articulated Weapon Arm + Grip Claw + Pile-Maul
+    // Right Articulated Weapon Arm + Forearm Wrist Pivot + Grip Claw + Pile-Maul
     const wPivot = new THREE.Group();
     wPivot.position.set(0.62, 0.44, -0.04);
+    const wUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.09, 0.34, 10), dark);
+    wUpper.position.set(0, -0.17, -0.02);
+    wPivot.add(wUpper);
+
+    const wForePivot = new THREE.Group();
+    wForePivot.position.set(0, -0.32, -0.04);
     const maulBatch = new HeroGeoBatch();
-    maulBatch.add(dark, new THREE.CylinderGeometry(0.095, 0.09, 0.34, 10), 0, -0.18, -0.04, 0.32, 0, 0);
-    maulBatch.add(steel, new THREE.CylinderGeometry(0.045, 0.045, 1.05, 8), 0.04, -0.32, -0.34, 1.15, 0, 0);
-    maulBatch.add(hazard, new THREE.BoxGeometry(0.32, 0.36, 0.44), 0.04, -0.48, -0.78, 0.15, 0, 0);
-    maulBatch.add(steel, new THREE.CylinderGeometry(0.1, 0.12, 0.12, 8), 0.04, -0.5, -1.03, Math.PI / 2 + 0.15, 0, 0);
-    maulBatch.add(eye, new THREE.BoxGeometry(0.34, 0.08, 0.16), 0.04, -0.48, -0.78, 0.15, 0, 0);
-    maulBatch.flushInto(wPivot);
+    maulBatch.add(steel, new THREE.CylinderGeometry(0.045, 0.045, 1.05, 8), 0.04, -0.02, -0.3, 1.15, 0, 0);
+    maulBatch.add(hazard, new THREE.BoxGeometry(0.32, 0.36, 0.44), 0.04, -0.18, -0.74, 0.15, 0, 0);
+    maulBatch.add(steel, new THREE.CylinderGeometry(0.1, 0.12, 0.12, 8), 0.04, -0.2, -0.99, Math.PI / 2 + 0.15, 0, 0);
+    maulBatch.add(eye, new THREE.BoxGeometry(0.34, 0.08, 0.16), 0.04, -0.18, -0.74, 0.15, 0, 0);
+    maulBatch.flushInto(wForePivot);
     const rFing = new THREE.Group();
-    rFing.position.set(0.04, -0.35, -0.18);
+    rFing.position.set(0.04, -0.04, -0.14);
     for (let f = 0; f < 3; f++) {
       const rp = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.11, 0.048), steel);
       rp.position.set(-0.05 + f * 0.05, -0.04, 0);
       rFing.add(rp);
     }
-    wPivot.add(rFing);
+    wForePivot.add(rFing);
+    wPivot.add(wForePivot);
     spPivot.add(wPivot);
     weaponPivot = wPivot;
+    weaponForearmPivot = wForePivot;
     rightFingersPivot = rFing;
 
     // Far LOD Silhouette (distance >= 48)
@@ -2104,6 +2213,15 @@ export function createEnemyModel(
     }
     bodyGroup.add(rGroup);
     rotorGroup = rGroup;
+
+    // Articulated Tail Aileron Flaps (bank dynamically during interceptor strafe orbits)
+    const aL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.22), hazard);
+    aL.position.set(-0.46, 1.72, 0.44);
+    const aR = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.22), hazard);
+    aR.position.set(0.46, 1.72, 0.44);
+    bodyGroup.add(aL, aR);
+    aileronLeft = aL;
+    aileronRight = aR;
 
     // Far LOD Silhouette
     const farPod = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.55, 1.15), shell);
@@ -2335,6 +2453,9 @@ export function createEnemyModel(
     eyelidPivot,
     jawPivot,
     weaponPivot,
+    weaponForearmPivot,
+    aileronLeft,
+    aileronRight,
     rotorGroup,
     shieldMesh,
     shieldBroken: false,
@@ -2456,6 +2577,24 @@ export function createCrewNpcModel(
   const pelvMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.14, 0.34), gearMat);
   pelvMesh.position.set(0, 0.02, 0);
   pelvisPivot.add(pelvMesh);
+
+  // Articulated swaying coat/apron hem flaps on pelvisPivot
+  const coatHemFront = new THREE.Group();
+  coatHemFront.position.set(0, -0.02, -0.15);
+  const frontFlap = new THREE.Mesh(
+    new THREE.BoxGeometry(role === 'grandpa' ? 0.36 : 0.42, 0.34, 0.045),
+    role === 'grandpa' ? gearMat : coatMat,
+  );
+  frontFlap.position.set(0, -0.17, 0);
+  coatHemFront.add(frontFlap);
+  pelvisPivot.add(coatHemFront);
+
+  const coatHemBack = new THREE.Group();
+  coatHemBack.position.set(0, -0.02, 0.16);
+  const backFlap = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.38, 0.05), coatMat);
+  backFlap.position.set(0, -0.19, 0);
+  coatHemBack.add(backFlap);
+  pelvisPivot.add(coatHemBack);
 
   // Spine & Chest Pivots
   const spinePivot = new THREE.Group();
@@ -2589,14 +2728,19 @@ export function createCrewNpcModel(
 
   const toolBatch = new HeroGeoBatch();
   if (role === 'grandpa') {
-    toolBatch.add(gearMat, new THREE.CylinderGeometry(0.022, 0.022, 0.36, 8), 0, -0.29, -0.14, Math.PI / 2, 0, 0);
+    toolBatch.add(gearMat, new THREE.CylinderGeometry(0.022, 0.022, 0.38, 8), 0, -0.29, -0.14, Math.PI / 2, 0, 0);
     toolBatch.add(accentMat, new THREE.BoxGeometry(0.11, 0.075, 0.12), 0, -0.29, -0.32);
+    toolBatch.add(gearMat, new THREE.BoxGeometry(0.04, 0.06, 0.09), -0.04, -0.29, -0.38);
+    toolBatch.add(gearMat, new THREE.BoxGeometry(0.04, 0.06, 0.09), 0.04, -0.29, -0.38);
   } else if (role === 'yaga') {
     toolBatch.add(gearMat, new THREE.BoxGeometry(0.16, 0.035, 0.21), 0, -0.28, -0.14, -0.32, 0, 0);
     toolBatch.add(accentMat, new THREE.BoxGeometry(0.12, 0.02, 0.16), 0, -0.26, -0.14, -0.32, 0, 0);
+    toolBatch.add(gearMat, new THREE.CylinderGeometry(0.008, 0.01, 0.14, 6), 0.06, -0.22, -0.22);
+    toolBatch.add(accentMat, new THREE.SphereGeometry(0.016, 6, 6), 0.06, -0.15, -0.22);
   } else {
     toolBatch.add(gearMat, new THREE.CylinderGeometry(0.026, 0.018, 0.32, 8), 0, -0.29, -0.14, Math.PI / 2, 0, 0);
-    toolBatch.add(accentMat, new THREE.SphereGeometry(0.04, 8, 8), 0, -0.29, -0.31);
+    toolBatch.add(accentMat, new THREE.SphereGeometry(0.042, 8, 8), 0, -0.29, -0.31);
+    toolBatch.add(gearMat, new THREE.TorusGeometry(0.038, 0.008, 6, 12), 0, -0.29, -0.26, Math.PI / 2, 0, 0);
   }
   toolBatch.flushInto(rightForearmPivot);
 
@@ -2683,6 +2827,8 @@ export function createCrewNpcModel(
     lod,
     bodyPivot,
     pelvisPivot,
+    coatHemFront,
+    coatHemBack,
     spinePivot,
     chestPivot,
     leftLeg,
@@ -3070,7 +3216,7 @@ export function createArenaPickup(
 }
 
 /**
- * Distant Archipelago & Industrial Crane silhouettes framing the harbor horizon (2 instanced draw calls).
+ * Distant Archipelago & Industrial Crane silhouettes framing the expanded harbor horizon (3 instanced draw calls).
  */
 export function createDistantHarborRing(): THREE.Group {
   const ring = new THREE.Group();
@@ -3082,14 +3228,16 @@ export function createDistantHarborRing(): THREE.Group {
   const beaconMat = new THREE.MeshBasicMaterial({
     color: 0xf59e0b,
     transparent: true,
-    opacity: 0.75,
+    opacity: 0.78,
   });
 
-  const towerGeo = new THREE.BoxGeometry(8, 22, 8);
-  const towerCount = 14;
+  const towerGeo = new THREE.BoxGeometry(9.5, 24, 9.5);
+  const towerCount = 24;
   const towers = new THREE.InstancedMesh(towerGeo, rockMat, towerCount);
-  const beaconGeo = new THREE.BoxGeometry(1.4, 1.4, 1.4);
+  const beaconGeo = new THREE.BoxGeometry(1.5, 1.5, 1.5);
   const beacons = new THREE.InstancedMesh(beaconGeo, beaconMat, towerCount);
+  const craneBoomGeo = new THREE.BoxGeometry(22, 1.8, 2.0);
+  const cranes = new THREE.InstancedMesh(craneBoomGeo, rockMat, 8);
 
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -3098,25 +3246,38 @@ export function createDistantHarborRing(): THREE.Group {
   const up = new THREE.Vector3(0, 1, 0);
 
   for (let i = 0; i < towerCount; i++) {
-    const ang = (i / towerCount) * Math.PI * 2 + 0.2;
-    const dist = 84 + (i % 3) * 16;
-    const hScale = 0.75 + (i % 4) * 0.42;
+    const ang = (i / towerCount) * Math.PI * 2 + 0.14;
+    const dist = 132 + (i % 4) * 18;
+    const hScale = 0.78 + (i % 5) * 0.36;
     const x = Math.cos(ang) * dist;
     const z = Math.sin(ang) * dist;
-    p.set(x, 11 * hScale - 3, z);
-    q.setFromAxisAngle(up, ang * 1.7);
-    s.set(1.2 + (i % 3) * 0.6, hScale, 1 + (i % 2) * 0.8);
+    p.set(x, 12 * hScale - 3.5, z);
+    q.setFromAxisAngle(up, ang * 1.6);
+    s.set(1.2 + (i % 3) * 0.55, hScale, 1.0 + (i % 2) * 0.75);
     m.compose(p, q, s);
     towers.setMatrixAt(i, m);
 
-    p.set(x, 22 * hScale - 2.2, z);
+    p.set(x, 24 * hScale - 2.6, z);
     s.set(1, 1, 1);
     m.compose(p, q, s);
     beacons.setMatrixAt(i, m);
+
+    if (i % 3 === 0) {
+      const ci = Math.floor(i / 3);
+      p.set(x, 22 * hScale - 2.2, z);
+      q.setFromAxisAngle(up, ang + 0.6);
+      s.set(1, 1, 1);
+      m.compose(p, q, s);
+      cranes.setMatrixAt(ci, m);
+    }
   }
   towers.instanceMatrix.needsUpdate = true;
   beacons.instanceMatrix.needsUpdate = true;
-  ring.add(towers, beacons);
+  cranes.instanceMatrix.needsUpdate = true;
+  towers.computeBoundingSphere();
+  beacons.computeBoundingSphere();
+  cranes.computeBoundingSphere();
+  ring.add(towers, beacons, cranes);
   return ring;
 }
 

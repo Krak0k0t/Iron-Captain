@@ -210,6 +210,7 @@ export const HUD: React.FC<HudProps> = ({
       {hud.enemyBars.map((eb) => (
         <div
           key={eb.id}
+          data-targeted={eb.isTargeted ? 'true' : undefined}
           className="fixed pointer-events-none flex flex-col items-center gap-0.5"
           style={{
             left: `${eb.x}px`,
@@ -218,6 +219,11 @@ export const HUD: React.FC<HudProps> = ({
           }}
         >
           <div className="flex items-center gap-0.5">
+            {eb.isTargeted && (
+              <span className="font-mono-num text-[8px] font-bold px-1 rounded bg-[#f2cb77] text-[#081018] leading-tight">
+                TGT
+              </span>
+            )}
             {eb.windup && (
               <span className="font-display text-[10px] font-bold px-1 rounded bg-[#ef4444] text-white leading-tight animate-pulse">
                 !
@@ -229,7 +235,7 @@ export const HUD: React.FC<HudProps> = ({
               </span>
             )}
           </div>
-          <div className={`w-12 h-1.5 rounded-xs overflow-hidden bg-black/90 border ${eb.windup ? 'border-[#ff6b1a]' : eb.shieldBroken ? 'border-[#38bdf8]' : 'border-white/30'}`}>
+          <div className={`w-12 h-1.5 rounded-xs overflow-hidden bg-black/90 border ${eb.windup ? 'border-[#ff6b1a]' : eb.isTargeted ? 'border-[#f2cb77] ring-1 ring-[#f2cb77]/70' : eb.shieldBroken ? 'border-[#38bdf8]' : 'border-white/30'}`}>
             <div
               className={`h-full transition-all duration-75 ${eb.windup ? 'bg-[#ff6b1a]' : eb.shieldBroken ? 'bg-[#38bdf8]' : 'bg-[#ef4444]'}`}
               style={{ width: `${eb.hpPct}%` }}

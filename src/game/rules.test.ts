@@ -9,6 +9,7 @@ import {
   completeChapterAndUnlockNext,
   computeAmmoAttackModifiers,
   computeCameraMovementVector,
+  computeCameraShakeOffsets,
   computeCombatDamage,
   computeComboMultiplier,
   computeCounterReward,
@@ -17,8 +18,10 @@ import {
   computeFacialExpressionState,
   computeFingerCurlTargets,
   computeGaitKinematics,
+  computeHitStopTimeScale,
   computeIsMobileDevice,
   computeOverchargeBonus,
+  computePlayerProjectileSpec,
   computeRelicBonuses,
   computeSubQuestBonus,
   computeWardenFlankMultiplier,
@@ -32,6 +35,7 @@ import {
   paginateItems,
   splitTextForMobilePages,
   startSelectedChapterSave,
+  stepVerletClothPoints,
   unlockLoreEntry,
   unlockRadioIntercept,
 } from './rules';
@@ -413,5 +417,126 @@ test('computeFacialExpressionState and computeFingerCurlTargets respond to talki
   assert.ok(nailBuff.akBonus > yagaBuff.akBonus);
 });
 
+test('computeGaitKinematics supports flight, swimming, fencing, and shooting biomechanics cleanly', () => {
+  const flight = computeGaitKinematics(0.95, 0, 1.5, 0.2, false, 1.2, 0, 'flight');
+  assert.ok(flight.bodyPitch < -0.5); // aerodynamic forward flight pitch
+  assert.ok(flight.headStabilizePitch > 0.3); // head stays horizon-aligned
+  assert.ok(flight.armSwingL > 0.3 && flight.armSwingR > 0.3);
 
+  const swimA = computeGaitKinematics(0.7, 0, 0, 0, false, 0.25, 0, 'swim');
+  const swimB = computeGaitKinematics(0.7, 0, 0, 0, false, 0.75, 0, 'swim');
+  assert.ok(swimA.bodyPitch < -1.0); // horizontal swim posture
+  assert.ok(swimA.headStabilizePitch > 0.8); // head lifted above water
+  assert.notEqual(swimA.armSwingL, swimB.armSwingL); // rhythmic alternating crawl strokes
 
+  const fence = computeGaitKinematics(0.05, 0, 0, 0, true, 1.0, 0, 'fence', 0.85);
+  assert.ok(fence.footToeYawL > 0.4); // en-garde angled rear foot
+  assert.ok(fence.armSwingR < -0.8); // extended fencing blade guard
+  assert.ok(fence.kneeFlexR > fence.kneeFlexL); // deeper lead lunge knee
+
+  const shoot = computeGaitKinematics(0, 0, 0, 0, true, 1.0, 0, 'shoot', 0.5);
+  assert.ok(shoot.armSwingR < -1.0 && shoot.armSwingL < -0.5); // braced aiming posture
+
+  const shootFingers = computeFingerCurlTargets('shoot', 1.0);
+  const swimFingers = computeFingerCurlTargets('swim', 1.0);
+  assert.ok(shootFingers.rightIndexCurl > 1.3);
+  assert.ok(swimFingers.rightFingersCurl < 0.25);
+
+  const roundSpec = computePlayerProjectileSpec('round', 30);
+  const grapeSpec = computePlayerProjectileSpec('grape', 30);
+  const chainSpec = computePlayerProjectileSpec('chain', 30);
+  assert.equal(roundSpec.count, 1);
+  assert.equal(grapeSpec.count, 3);
+  assert.equal(chainSpec.count, 2);
+  assert.ok(roundSpec.speed > grapeSpec.speed);
+
+  const heelStrike = computeGaitKinematics(0.9, 0.15, 0, 0, true, 1.0);
+  const pushOff = computeGaitKinematics(0.9, Math.PI + 0.15, 0, 0, true, 1.0);
+  assert.notEqual(heelStrike.anklePitchL, pushOff.anklePitchL);
+  assert.ok(Math.abs(heelStrike.hipSwingL - pushOff.hipSwingL) > 0.2);
+});
+
+test('computeHitStopTimeScale and computeCameraShakeOffsets deliver tactile impact dilation and damped rotational shake', () => {
+  assert.equal(computeHitStopTimeScale(0), 1);
+  assert.equal(computeHitStopTimeScale(0.075), 0.08);
+
+  const idleShake = computeCameraShakeOffsets(0, 1.2);
+  assert.equal(idleShake.posX, 0);
+  assert.equal(idleShake.rotRoll, 0);
+
+  const lightShake = computeCameraShakeOffsets(0.35, 1.2);
+  const heavyShake = computeCameraShakeOffsets(0.85, 1.2);
+  assert.ok(Math.hypot(heavyShake.posX, heavyShake.posY) > Math.hypot(lightShake.posX, lightShake.posY));
+  assert.ok(Math.abs(heavyShake.rotRoll) > Math.abs(lightShake.rotRoll));
+});
+
+test('stepVerletClothPoints pins top shoulder row, preserves constraints, and reacts to wind and floor clamping', () => {
+  const cols = 4;
+  const rows = 5;
+  const restH = 0.22;
+  const restV = 0.24;
+  const curr = new Float32Array(cols * rows * 3);
+  const prev = new Float32Array(cols * rows * 3);
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = (r * cols + c) * 3;
+      curr[i] = (c - (cols - 1) * 0.5) * restH;
+      curr[i + 1] = 1.6 - r * restV;
+      curr[i + 2] = 0.35;
+      prev[i] = curr[i];
+      prev[i + 1] = curr[i + 1];
+      prev[i + 2] = curr[i + 2];
+    }
+  }
+
+  for (let step = 0; step < 12; step++) {
+    stepVerletClothPoints({
+      cols,
+      rows,
+      curr,
+      prev,
+      restHorizontal: restH,
+      restVertical: restV,
+      dt: 0.016,
+      windX: 2.8,
+      windY: 0.5,
+      windZ: 9.5,
+      gravity: -14.5,
+      damping: 0.96,
+      floorY: 0.08,
+      iterations: 2,
+    });
+  }
+
+  // Row 0 shoulder pins remain anchored
+  assert.equal(curr[1], Math.fround(1.6));
+  // Bottom hem trails backward (+Z) and right (+X) under harbor wind, stays finite and above floorY
+  const bottomIdx = ((rows - 1) * cols + 1) * 3;
+  assert.ok(Number.isFinite(curr[bottomIdx]) && Number.isFinite(curr[bottomIdx + 1]) && Number.isFinite(curr[bottomIdx + 2]));
+  assert.ok(curr[bottomIdx + 2] > 0.36);
+  assert.ok(curr[bottomIdx + 1] >= 0.08);
+});
+
+test('computeFacingYawToTarget and resolveMovementAxes align hero toward target and combine input sources', async () => {
+  const { computeFacingYawToTarget, resolveMovementAxes } = await import('./rules');
+
+  // Target straight ahead along -Z => yaw = 0
+  assert.ok(Math.abs(computeFacingYawToTarget(0, 0, 0, -10, 1.2)) < 1e-6);
+  // Target to the right (+X) => local -Z rotated by -PI/2 faces +X
+  assert.ok(Math.abs(computeFacingYawToTarget(0, 0, 10, 0, 0) + Math.PI / 2) < 1e-6);
+  // Degenerate zero distance keeps fallbackYaw
+  assert.equal(computeFacingYawToTarget(5, 5, 5, 5, 0.75), 0.75);
+
+  const axes = resolveMovementAxes({
+    reactInput: { forward: true, backward: false, left: false, right: true },
+    keyForward: false,
+    keyBackward: false,
+    keyLeft: false,
+    keyRight: false,
+    mouseBothRun: false,
+    virtualMoveX: 0,
+    virtualMoveZ: 0,
+  });
+  assert.deepEqual(axes, { fwd: 1, right: 1 });
+});

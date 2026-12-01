@@ -8,20 +8,27 @@ import {
   advanceEmergencyQuest,
   computeAmmoAttackModifiers,
   computeCameraMovementVector,
+  computeCameraShakeOffsets,
   computeCombatDamage,
   computeComboMultiplier,
   computeCounterReward,
   computeCrewFieldBuff,
   computeDashVector,
+  computeFacingYawToTarget,
   computeFacialExpressionState,
   computeFingerCurlTargets,
   computeGaitKinematics,
+  computeHitStopTimeScale,
   computeOverchargeBonus,
+  computePlayerProjectileSpec,
   computeSubQuestBonus,
   computeWardenFlankMultiplier,
   createEmergencyQuest,
   evaluateCraneBalanceDrop,
   evaluateFieldDirective,
+  resolveMovementAxes,
+  type DirectionalInputState,
+  type LocomotionStance,
 } from '../game/rules';
 import { CREW_RADIO_INTERCEPTS, SECTOR_LORE_CODEX } from '../game/storyData';
 import type {
@@ -41,7 +48,10 @@ import type {
   RelicBonuses,
 } from '../game/types';
 import { soundEngine } from '../audio/soundEngine';
-import { createProceduralTexturePack, type ProceduralTexturePack } from './proceduralTextures';
+import type { ProceduralTexturePack } from './proceduralTextures';
+import { loadGameTexturesAsync } from './textureManager';
+import { VerletCapeSimulation } from './clothSimulation';
+import { CameraController } from './cameraController';
 import {
   createAirshipLOD,
   createArenaObstacle,
@@ -76,6 +86,7 @@ export interface SceneCallbacks {
   onInteractBonusAK: (ak: number) => void;
   onLoreUnlocked?: (chapterId: ChapterId, crewMember: PartyMemberId) => void;
   onRadioUnlocked?: (radioId: string, speaker: PartyMemberId) => void;
+  onLoadProgress?: (progress: number, stage: string) => void;
 }
 
 interface SparkParticle {
@@ -104,6 +115,7 @@ interface ProjectileBolt {
   life: number;
   damage: number;
   active: boolean;
+  fromPlayer: boolean;
 }
 
 interface FloatingWorldText {
@@ -202,6 +214,13 @@ const _v2 = new THREE.Vector3();
 const _proj = new THREE.Vector3();
 const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
+const _slerpCurQuat = new THREE.Quaternion();
+const _slerpTargetQuat = new THREE.Quaternion();
+const _camFwdXZ = new THREE.Vector3();
+const _camRightXZ = new THREE.Vector3();
+const _moveDirXZ = new THREE.Vector3();
+const _raycaster = new THREE.Raycaster();
+const _pointerNdc = new THREE.Vector2();
 const _scale = new THREE.Vector3();
 const _color = new THREE.Color();
 const _upAxis = new THREE.Vector3(0, 1, 0);
@@ -233,16 +252,38 @@ export class IronCaptainScene {
   private lastTimeMs = performance.now();
   private elapsedSec = 0;
 
-  private textures: ProceduralTexturePack;
+  private textures: ProceduralTexturePack | null = null;
   private arenaGroup = new THREE.Group();
-  private hero: HeroRig;
-  private assistDrone: AssistDroneRig;
-  private polinaShip: THREE.LOD;
-  private crane: GantryCraneRig;
+  private hero!: HeroRig;
+  private heroCape: VerletCapeSimulation | null = null;
+  private assistDrone!: AssistDroneRig;
+  private polinaShip!: THREE.LOD;
+  private crane!: GantryCraneRig;
   private airships: THREE.LOD[] = [];
   private godRays: THREE.Mesh[] = [];
   private mistPlanes: Array<{ mesh: THREE.Mesh; baseX: number; baseZ: number; phase: number }> = [];
-  private groundMistTex: THREE.CanvasTexture;
+  private groundMistTex: THREE.CanvasTexture | null = null;
+  private isSceneReady = false;
+  private initCancelSignal = { cancelled: false };
+  private pendingArenaArgs:
+    | [
+        ArenaTheme,
+        number,
+        number,
+        RelicBonuses | undefined,
+        ChapterBlueprint | undefined,
+        ChapterId | undefined,
+        ChapterId[] | undefined,
+      ]
+    | null = null;
+  private pendingExternalState: {
+    isMobile?: boolean;
+    inputMode?: InputMode;
+    activeAmmo?: AmmoType;
+    isRu?: boolean;
+  } | null = null;
+  private pendingMode: GameModeState | null = null;
+  private pendingOrdnance: AmmoType | null = null;
   private waterMesh: THREE.Mesh;
   private keyLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
@@ -253,8 +294,10 @@ export class IronCaptainScene {
   private searchSpotLight: THREE.SpotLight;
   private flickerLights: THREE.PointLight[] = [];
 
-  // Instanced foliage/cargo/dust/rain/debris
+  // Instanced foliage/cargo/dust/rain/debris/harbor buoys
   private containerInstances: THREE.InstancedMesh | null = null;
+  private buoyInstanced: THREE.InstancedMesh | null = null;
+  private buoyBasePos: Array<{ x: number; z: number; phase: number }> = [];
   private dustInstanced: THREE.InstancedMesh;
   private dustOffsets: Float32Array;
   private rainInstanced: THREE.InstancedMesh;
@@ -291,6 +334,7 @@ export class IronCaptainScene {
   private finisherWaveTimer = 0;
   private finisherWaveDir = new THREE.Vector2(0, -1);
   private cranePreviewRing: THREE.Mesh;
+  private targetLockRing: THREE.Mesh;
   private grappleLine: THREE.Line;
   private grappleTimer = 0;
 
@@ -324,6 +368,14 @@ export class IronCaptainScene {
   private hitFlinchTimer = 0;
   private craneGestureTimer = 0;
   private interactGestureTimer = 0;
+  private isFlying = false;
+  private isSwimming = false;
+  private wasSwimming = false;
+  private swimSplashTimer = 0;
+  private flightSparkTimer = 0;
+  private fencingStanceTimer = 0;
+  private shootRecoilTimer = 0;
+  private muzzleFlashTimer = 0;
   private hp = 100;
   private maxHp = 100;
   private energy = 100;
@@ -350,21 +402,22 @@ export class IronCaptainScene {
   private rigStability = 50;
   private rigOscPhase = 0;
 
-  // Orbit Camera
-  private camYaw = 0;
-  private camPitch = 0.42;
-  private camDist = 11.5;
-  private targetCamDist = 11.5;
-  private camLookPos = new THREE.Vector3(0, 1.5, 12);
+  // WoW-style Orbit Camera & Auto-Targeting
+  private cameraCtrl = new CameraController();
+  private currentTarget: THREE.Object3D | null = null;
 
   // Input state
+  private controlsActive = true;
   private keysDown = new Set<string>();
+  private reactInput: DirectionalInputState = { forward: false, backward: false, left: false, right: false };
   private lmbDown = false;
   private lmbDownAt = 0;
   private lmbDragDist = 0;
   private rmbDown = false;
   private rmbDownAt = 0;
   private rmbDragDist = 0;
+  private lastMouseX = 0;
+  private lastMouseY = 0;
   private virtualMoveX = 0;
   private virtualMoveZ = 0;
 
@@ -403,7 +456,21 @@ export class IronCaptainScene {
   private floatingTexts: FloatingWorldText[] = [];
   private nextTextId = 1;
   private nextEnemyId = 1;
-  private arenaRadius = 32;
+  private arenaRadius = 46;
+  private sharedArenaMats = new Set<THREE.Material>();
+  private deckMat!: THREE.MeshStandardMaterial;
+  private puddleMat!: THREE.MeshPhysicalMaterial;
+  private walkwayMat!: THREE.MeshStandardMaterial;
+  private contMat!: THREE.MeshStandardMaterial;
+  private postMat!: THREE.MeshStandardMaterial;
+  private bulbMat!: THREE.MeshStandardMaterial;
+  private bollardMat!: THREE.MeshStandardMaterial;
+  private buoyMat!: THREE.MeshStandardMaterial;
+  private stanchionMat!: THREE.MeshStandardMaterial;
+  private pipeMat!: THREE.MeshStandardMaterial;
+  private palletMat!: THREE.MeshStandardMaterial;
+  private fenderMat!: THREE.MeshStandardMaterial;
+  private spoolMat!: THREE.MeshStandardMaterial;
   private obstacles: Array<{ x: number; z: number; rx: number; rz: number }> = [];
 
   private frameId = 0;
@@ -436,7 +503,7 @@ export class IronCaptainScene {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
 
     container.innerHTML = '';
@@ -446,29 +513,21 @@ export class IronCaptainScene {
     this.scene.background = new THREE.Color(0x101824);
     this.scene.fog = new THREE.FogExp2(0x142030, 0.013);
 
-    // Mandatory studio environment reflections for high-metalness PBR
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
-
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.15, 280);
-
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.textures = createProceduralTexturePack(maxAniso);
+    this.camera = new THREE.PerspectiveCamera(54, w / h, 0.15, 420);
 
     // Three-point / warm-cool contrast lighting
     this.hemiLight = new THREE.HemisphereLight(0x5c80a6, 0x241c15, 0.85);
     this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xffcf87, 2.7);
-    this.keyLight.position.set(22, 34, 18);
+    this.keyLight.position.set(28, 42, 22);
     const shadowRes = this.isSoftwareGl ? 1024 : 2048;
     this.keyLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 95;
-    const d = 32;
+    this.keyLight.shadow.camera.far = 135;
+    const d = 48;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -479,7 +538,7 @@ export class IronCaptainScene {
 
     // Cool/cyan rim backlight for sharp metallic edge separation on hero exosuit & containers
     this.rimLight = new THREE.DirectionalLight(0x5ea9ff, 1.45);
-    this.rimLight.position.set(-20, 14, -22);
+    this.rimLight.position.set(-24, 16, -26);
     this.scene.add(this.rimLight);
 
     // Pooled zero-GC dynamic combat impact PointLight
@@ -495,25 +554,25 @@ export class IronCaptainScene {
 
     // Overhead pier floodlight spotlights casting real illumination pools onto wet floor
     for (const [sx, sz, tx, tz] of [
-      [-10, -8, -4, 2],
-      [11, -6, 6, 4],
+      [-14, -10, -5, 2],
+      [15, -8, 7, 4],
     ] as const) {
-      const spot = new THREE.SpotLight(0xffdca3, 42, 46, Math.PI * 0.28, 0.65, 1.35);
-      spot.position.set(sx, 17, sz);
+      const spot = new THREE.SpotLight(0xffdca3, 42, 56, Math.PI * 0.28, 0.65, 1.35);
+      spot.position.set(sx, 19, sz);
       spot.target.position.set(tx, 0, tz);
       this.scene.add(spot);
       this.scene.add(spot.target);
     }
 
     // Harbor Gantry Sweeping Searchlight for atmospheric dockyard depth
-    this.searchSpotLight = new THREE.SpotLight(0xa5d8ff, 34, 68, Math.PI * 0.16, 0.72, 1.35);
-    this.searchSpotLight.position.set(-18, 20, -18);
-    this.searchSpotLight.target.position.set(0, 0, -4);
+    this.searchSpotLight = new THREE.SpotLight(0xa5d8ff, 36, 88, Math.PI * 0.17, 0.72, 1.35);
+    this.searchSpotLight.position.set(-26, 24, -26);
+    this.searchSpotLight.target.position.set(0, 0, -6);
     this.scene.add(this.searchSpotLight);
     this.scene.add(this.searchSpotLight.target);
 
-    // Outer ocean plane (extends to fog horizon so arena never floats in void)
-    const waterGeo = new THREE.PlaneGeometry(420, 420);
+    // Outer ocean plane (extends to expanded fog horizon so arena never floats in void)
+    const waterGeo = new THREE.PlaneGeometry(720, 720);
     waterGeo.rotateX(-Math.PI / 2);
     const waterMat = new THREE.MeshStandardMaterial({
       color: 0x0b2030,
@@ -536,12 +595,12 @@ export class IronCaptainScene {
         );
     };
     this.waterMesh = new THREE.Mesh(waterGeo, waterMat);
-    this.waterMesh.position.y = -1.6;
+    this.waterMesh.position.y = -0.82;
     this.waterMesh.receiveShadow = true;
     this.scene.add(this.waterMesh);
 
     // Procedural Horizon Sky Dome + Distant Harbor Archipelago Ring
-    const skyGeo = new THREE.SphereGeometry(185, 24, 16);
+    const skyGeo = new THREE.SphereGeometry(300, 24, 16);
     const skyMat = new THREE.ShaderMaterial({
       uniforms: this.skyUniforms,
       side: THREE.BackSide,
@@ -575,8 +634,9 @@ export class IronCaptainScene {
     // Shared pre-allocated projectile pool (zero per-shot allocations)
     this.boltGeo = new THREE.SphereGeometry(0.22, 8, 8);
     this.boltMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-    for (let i = 0; i < 18; i++) {
-      const mesh = new THREE.Mesh(this.boltGeo, this.boltMat);
+    for (let i = 0; i < 28; i++) {
+      const mat = this.boltMat.clone();
+      const mesh = new THREE.Mesh(this.boltGeo, mat);
       mesh.visible = false;
       this.scene.add(mesh);
       this.boltPool.push({
@@ -586,127 +646,14 @@ export class IronCaptainScene {
         life: 0,
         damage: 9,
         active: false,
+        fromPlayer: false,
       });
     }
 
-    // Core hero, Field Assist Drone, Polina L., Crane, Airships
-    this.hero = createHeroModel(this.textures);
-    this.scene.add(this.hero.group);
+    // Atmosphere meshes (mist & god-rays) created during initSceneAsync alongside character rigs
 
-    this.assistDrone = createAssistDrone(this.textures);
-    this.assistDrone.group.position.set(-1.5, 1.85, 13);
-    this.scene.add(this.assistDrone.group);
-
-    this.polinaShip = createPolinaShipLOD(this.textures);
-    this.polinaShip.position.set(-22, -1.0, -14);
-    this.polinaShip.rotation.y = 0.35;
-    this.scene.add(this.polinaShip);
-
-    this.crane = createGantryCrane(this.textures);
-    this.crane.group.position.set(0, 0, -6);
-    this.scene.add(this.crane.group);
-
-    // Dockside Polina L. Crew NPCs (articulated hyper-detailed rigs along pier flanks)
-    const crewSpecs: Array<{ role: 'yaga' | 'grandpa' | 'nail'; x: number; z: number; yaw: number }> = [
-      { role: 'grandpa', x: -7.6, z: -4.2, yaw: -Math.PI * 0.45 },
-      { role: 'yaga', x: -23.2, z: -7.8, yaw: -0.95 },
-      { role: 'nail', x: -22.8, z: 5.4, yaw: -1.2 },
-    ];
-    for (const spec of crewSpecs) {
-      const npc = createCrewNpcModel(spec.role, this.textures);
-      npc.group.position.set(spec.x, 0, spec.z);
-      npc.homePos.set(spec.x, 0, spec.z);
-      npc.baseYaw = spec.yaw;
-      npc.group.rotation.y = spec.yaw;
-      this.scene.add(npc.group);
-      this.crewNpcs.push(npc);
-    }
-
-    for (let i = 0; i < 2; i++) {
-      const airship = createAirshipLOD(this.textures);
-      airship.position.set(-35 + i * 68, 22 + i * 5, -42 - i * 16);
-      airship.rotation.y = i === 0 ? 0.25 : -0.4;
-      this.scene.add(airship);
-      this.airships.push(airship);
-    }
-
-    // Soft procedural radial mist texture for low-lying pier fog
-    const mistCanvas = document.createElement('canvas');
-    mistCanvas.width = 128;
-    mistCanvas.height = 128;
-    const mCtx = mistCanvas.getContext('2d');
-    if (mCtx) {
-      const grad = mCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
-      grad.addColorStop(0, 'rgba(160, 195, 225, 0.20)');
-      grad.addColorStop(0.5, 'rgba(120, 155, 188, 0.08)');
-      grad.addColorStop(1, 'rgba(90, 120, 150, 0)');
-      mCtx.fillStyle = grad;
-      mCtx.fillRect(0, 0, 128, 128);
-    }
-    this.groundMistTex = new THREE.CanvasTexture(mistCanvas);
-
-    // Subtle low-lying floor mist hugging pier surface only (y = 0.14..0.24)
-    const mistGeo = new THREE.PlaneGeometry(24, 24);
-    mistGeo.rotateX(-Math.PI / 2);
-    const mistCoords: Array<[number, number, number]> = [
-      [-12, 0.14, -10],
-      [11, 0.18, -9],
-      [-6, 0.14, 6],
-      [13, 0.2, 9],
-      [0, 0.16, -2],
-      [-17, 0.18, 12],
-      [4, 0.15, 16],
-    ];
-    mistCoords.forEach(([mx, my, mz], idx) => {
-      const mMat = new THREE.MeshBasicMaterial({
-        map: this.groundMistTex,
-        color: 0x9bb8d3,
-        transparent: true,
-        opacity: 0.18,
-        depthWrite: false,
-      });
-      const mistMesh = new THREE.Mesh(mistGeo, mMat);
-      mistMesh.position.set(mx, my, mz);
-      this.scene.add(mistMesh);
-      this.mistPlanes.push({ mesh: mistMesh, baseX: mx, baseZ: mz, phase: idx * 1.15 });
-    });
-
-    // Clean Volumetric God Rays cones (subtle crisp overhead searchlight shafts)
-    const outerRayGeo = new THREE.ConeGeometry(10.5, 44, 20, 1, true);
-    const innerRayGeo = new THREE.ConeGeometry(5.2, 42, 16, 1, true);
-    for (let i = 0; i < 3; i++) {
-      const outerMat = new THREE.MeshBasicMaterial({
-        color: 0xffd58a,
-        transparent: true,
-        opacity: 0.024,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const outerRay = new THREE.Mesh(outerRayGeo, outerMat);
-      outerRay.position.set(-11 + i * 11, 21, -10 + (i % 2) * 7);
-      outerRay.rotation.z = -0.22;
-      outerRay.rotation.x = 0.14;
-      this.scene.add(outerRay);
-      this.godRays.push(outerRay);
-
-      const innerMat = new THREE.MeshBasicMaterial({
-        color: 0xffe4aa,
-        transparent: true,
-        opacity: 0.03,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      });
-      const innerRay = new THREE.Mesh(innerRayGeo, innerMat);
-      innerRay.position.copy(outerRay.position);
-      innerRay.rotation.copy(outerRay.rotation);
-      this.scene.add(innerRay);
-      this.godRays.push(innerRay);
-    }
-
-    // Fine atmospheric dust motes (delicate small motes, zero white blobs)
-    const dustCount = 80;
+    // Fine atmospheric dust motes across expanded harbor (delicate small motes, zero white blobs)
+    const dustCount = 110;
     const dustGeo = new THREE.SphereGeometry(0.034, 5, 5);
     const dustMat = new THREE.MeshBasicMaterial({
       color: 0xffdda0,
@@ -719,9 +666,9 @@ export class IronCaptainScene {
     this.dustInstanced.frustumCulled = false;
     this.dustOffsets = new Float32Array(dustCount * 3);
     for (let i = 0; i < dustCount; i++) {
-      this.dustOffsets[i * 3] = (Math.random() - 0.5) * 52;
-      this.dustOffsets[i * 3 + 1] = 1.2 + Math.random() * 12;
-      this.dustOffsets[i * 3 + 2] = (Math.random() - 0.5) * 52;
+      this.dustOffsets[i * 3] = (Math.random() - 0.5) * 84;
+      this.dustOffsets[i * 3 + 1] = 1.2 + Math.random() * 14;
+      this.dustOffsets[i * 3 + 2] = (Math.random() - 0.5) * 84;
     }
     this.scene.add(this.dustInstanced);
 
@@ -737,9 +684,9 @@ export class IronCaptainScene {
     this.rainInstanced.frustumCulled = false;
     this.rainDrops = new Float32Array(this.maxRainCount * 4);
     for (let i = 0; i < this.maxRainCount; i++) {
-      this.rainDrops[i * 4] = (Math.random() - 0.5) * 44;
+      this.rainDrops[i * 4] = (Math.random() - 0.5) * 80;
       this.rainDrops[i * 4 + 1] = 1 + Math.random() * 18;
-      this.rainDrops[i * 4 + 2] = (Math.random() - 0.5) * 44;
+      this.rainDrops[i * 4 + 2] = (Math.random() - 0.5) * 80;
       this.rainDrops[i * 4 + 3] = 17 + Math.random() * 7;
     }
     this.scene.add(this.rainInstanced);
@@ -878,6 +825,21 @@ export class IronCaptainScene {
     this.cranePreviewRing.visible = false;
     this.scene.add(this.cranePreviewRing);
 
+    // Active Auto-Target ground lock reticle
+    const tlGeo = new THREE.RingGeometry(0.92, 1.24, 28);
+    tlGeo.rotateX(-Math.PI / 2);
+    const tlMat = new THREE.MeshBasicMaterial({
+      color: 0xf2cb77,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.targetLockRing = new THREE.Mesh(tlGeo, tlMat);
+    this.targetLockRing.position.y = 0.07;
+    this.targetLockRing.visible = false;
+    this.scene.add(this.targetLockRing);
+
     // Grapple line
     const lineGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(),
@@ -890,18 +852,306 @@ export class IronCaptainScene {
 
     this.scene.add(this.arenaGroup);
     this.setupComposer(w, h);
-    this.applyGraphicsQuality(this.quality);
-    this.loadArena('port_gravel', 3, 2);
+    this.attachEvents();
+    void this.initSceneAsync();
+  }
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+  private async initSceneAsync(): Promise<void> {
+    const yieldFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    this.callbacks.onLoadProgress?.(0.04, 'textures');
+    const textures = await loadGameTexturesAsync(this.renderer, {
+      onProgress: (p, stage) => this.callbacks.onLoadProgress?.(p, stage),
+      signal: this.initCancelSignal,
+    });
+    if (this.destroyed) {
+      textures.dispose();
+      return;
+    }
+    this.textures = textures;
+
+    // Studio environment reflections + shared arena PBR materials
+    this.callbacks.onLoadProgress?.(0.6, 'environment');
+    await yieldFrame();
+    if (this.destroyed) return;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.scene.environment = pmrem.fromScene(roomEnv, 0.04).texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    this.deckMat = new THREE.MeshStandardMaterial({
+      map: textures.deckAlbedo,
+      roughnessMap: textures.deckRoughness,
+      normalMap: textures.deckNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.48,
+      metalness: 0.48,
+      color: 0xffffff,
+    });
+    this.puddleMat = new THREE.MeshPhysicalMaterial({
+      color: 0x203a52,
+      roughness: 0.02,
+      metalness: 0.96,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      envMapIntensity: 2.2,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    this.puddleMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.waterUniforms.uTime;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vPuddleWorld;')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvPuddleWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying vec3 vPuddleWorld;')
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           float r1 = sin(length(vPuddleWorld.xz - vec2(-6.5, 4.2)) * 9.0 - uTime * 5.2);
+           float r2 = sin(length(vPuddleWorld.xz - vec2(7.4, -3.5)) * 8.5 - uTime * 4.7);
+           float ripple = smoothstep(0.65, 1.0, (r1 + r2) * 0.5);
+           diffuseColor.rgb += vec3(0.08, 0.14, 0.18) * ripple;`,
+        );
+    };
+    this.walkwayMat = new THREE.MeshStandardMaterial({
+      map: textures.rustMetalAlbedo,
+      roughnessMap: textures.rustMetalRoughness,
+      normalMap: textures.rustNormal,
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      roughness: 0.7,
+      metalness: 0.58,
+      color: 0xffffff,
+    });
+    this.contMat = new THREE.MeshStandardMaterial({
+      map: textures.rustMetalAlbedo,
+      roughnessMap: textures.rustMetalRoughness,
+      normalMap: textures.rustNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.62,
+      metalness: 0.55,
+    });
+    this.postMat = new THREE.MeshStandardMaterial({ color: 0x242b35, metalness: 0.8, roughness: 0.4 });
+    this.bulbMat = new THREE.MeshStandardMaterial({
+      color: 0xffd28e,
+      emissive: 0xffd28e,
+      emissiveIntensity: 2.2,
+    });
+    this.bollardMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4452,
+      metalness: 0.85,
+      roughness: 0.38,
+      normalMap: textures.rustNormal,
+    });
+    this.buoyMat = new THREE.MeshStandardMaterial({
+      color: 0xd96b27,
+      roughness: 0.48,
+      metalness: 0.35,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.42,
+    });
+    this.stanchionMat = new THREE.MeshStandardMaterial({
+      map: textures.hazardAlbedo,
+      roughness: 0.48,
+      metalness: 0.6,
+    });
+    this.pipeMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4452,
+      metalness: 0.86,
+      roughness: 0.34,
+      normalMap: textures.rustNormal,
+    });
+    this.palletMat = new THREE.MeshStandardMaterial({
+      color: 0x6b4c32,
+      roughness: 0.86,
+      metalness: 0.08,
+      normalMap: textures.deckNormal,
+    });
+    this.fenderMat = new THREE.MeshStandardMaterial({
+      color: 0x171a20,
+      roughness: 0.88,
+      metalness: 0.1,
+    });
+    this.spoolMat = new THREE.MeshStandardMaterial({
+      color: 0x3f4754,
+      metalness: 0.72,
+      roughness: 0.48,
+      normalMap: textures.rustNormal,
+    });
+    [
+      this.deckMat,
+      this.puddleMat,
+      this.walkwayMat,
+      this.contMat,
+      this.postMat,
+      this.bulbMat,
+      this.bollardMat,
+      this.buoyMat,
+      this.stanchionMat,
+      this.pipeMat,
+      this.palletMat,
+      this.fenderMat,
+      this.spoolMat,
+    ].forEach((m) => this.sharedArenaMats.add(m));
+
+    // Character rigs, Verlet Hero Cape, Polina L., Crane, Crew NPCs & Harbor Atmosphere
+    this.callbacks.onLoadProgress?.(0.72, 'models');
+    await yieldFrame();
+    if (this.destroyed) return;
+
+    this.hero = createHeroModel(textures);
+    this.scene.add(this.hero.group);
+
+    this.heroCape = new VerletCapeSimulation(textures.fabricNormal);
+    this.scene.add(this.heroCape.mesh);
+
+    this.assistDrone = createAssistDrone(textures);
+    this.assistDrone.group.position.set(-1.5, 1.85, 13);
+    this.scene.add(this.assistDrone.group);
+
+    this.polinaShip = createPolinaShipLOD(textures);
+    this.polinaShip.position.set(-41, -1.0, -18);
+    this.polinaShip.rotation.y = 0.35;
+    this.scene.add(this.polinaShip);
+
+    this.crane = createGantryCrane(textures);
+    this.crane.group.position.set(0, 0, -6);
+    this.scene.add(this.crane.group);
+
+    const crewSpecs: Array<{ role: 'yaga' | 'grandpa' | 'nail'; x: number; z: number; yaw: number }> = [
+      { role: 'grandpa', x: -9.8, z: -5.2, yaw: -Math.PI * 0.45 },
+      { role: 'yaga', x: -32.5, z: -9.5, yaw: -0.95 },
+      { role: 'nail', x: -31.5, z: 8.5, yaw: -1.2 },
+    ];
+    for (const spec of crewSpecs) {
+      const npc = createCrewNpcModel(spec.role, textures);
+      npc.group.position.set(spec.x, 0, spec.z);
+      npc.homePos.set(spec.x, 0, spec.z);
+      npc.baseYaw = spec.yaw;
+      npc.group.rotation.y = spec.yaw;
+      this.scene.add(npc.group);
+      this.crewNpcs.push(npc);
     }
 
-    // Render initial Title Screen frame immediately so first paint is never black
+    for (let i = 0; i < 3; i++) {
+      const airship = createAirshipLOD(textures);
+      airship.position.set(-52 + i * 54, 24 + (i % 2) * 6, -48 - i * 18);
+      airship.rotation.y = i % 2 === 0 ? 0.25 : -0.4;
+      this.scene.add(airship);
+      this.airships.push(airship);
+    }
+
+    const mistCanvas = document.createElement('canvas');
+    mistCanvas.width = 128;
+    mistCanvas.height = 128;
+    const mCtx = mistCanvas.getContext('2d');
+    if (mCtx) {
+      const grad = mCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+      grad.addColorStop(0, 'rgba(160, 195, 225, 0.20)');
+      grad.addColorStop(0.5, 'rgba(120, 155, 188, 0.08)');
+      grad.addColorStop(1, 'rgba(90, 120, 150, 0)');
+      mCtx.fillStyle = grad;
+      mCtx.fillRect(0, 0, 128, 128);
+    }
+    this.groundMistTex = new THREE.CanvasTexture(mistCanvas);
+
+    const mistGeo = new THREE.PlaneGeometry(30, 30);
+    mistGeo.rotateX(-Math.PI / 2);
+    const mistCoords: Array<[number, number, number]> = [
+      [-18, 0.14, -14],
+      [17, 0.18, -13],
+      [-8, 0.14, 9],
+      [18, 0.2, 12],
+      [0, 0.16, -3],
+      [-28, 0.18, 18],
+      [8, 0.15, 24],
+      [-32, 0.17, -26],
+      [29, 0.16, -24],
+      [26, 0.19, 26],
+    ];
+    mistCoords.forEach(([mx, my, mz], idx) => {
+      const mMat = new THREE.MeshBasicMaterial({
+        map: this.groundMistTex,
+        color: 0x9bb8d3,
+        transparent: true,
+        opacity: 0.18,
+        depthWrite: false,
+      });
+      const mistMesh = new THREE.Mesh(mistGeo, mMat);
+      mistMesh.position.set(mx, my, mz);
+      this.scene.add(mistMesh);
+      this.mistPlanes.push({ mesh: mistMesh, baseX: mx, baseZ: mz, phase: idx * 1.15 });
+    });
+
+    const outerRayGeo = new THREE.ConeGeometry(10.5, 44, 20, 1, true);
+    const innerRayGeo = new THREE.ConeGeometry(5.2, 42, 16, 1, true);
+    for (let i = 0; i < 3; i++) {
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0xffd58a,
+        transparent: true,
+        opacity: 0.024,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const outerRay = new THREE.Mesh(outerRayGeo, outerMat);
+      outerRay.position.set(-11 + i * 11, 21, -10 + (i % 2) * 7);
+      outerRay.rotation.z = -0.22;
+      outerRay.rotation.x = 0.14;
+      this.scene.add(outerRay);
+      this.godRays.push(outerRay);
+
+      const innerMat = new THREE.MeshBasicMaterial({
+        color: 0xffe4aa,
+        transparent: true,
+        opacity: 0.03,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const innerRay = new THREE.Mesh(innerRayGeo, innerMat);
+      innerRay.position.copy(outerRay.position);
+      innerRay.rotation.copy(outerRay.rotation);
+      this.scene.add(innerRay);
+      this.godRays.push(innerRay);
+    }
+
+    this.callbacks.onLoadProgress?.(0.88, 'arena');
+    await yieldFrame();
+    if (this.destroyed) return;
+
+    this.isSceneReady = true;
+    if (this.pendingExternalState) {
+      this.syncExternalState(this.pendingExternalState);
+      this.pendingExternalState = null;
+    }
+    this.applyGraphicsQuality(this.quality);
+    if (this.pendingOrdnance) {
+      this.setOrdnance(this.pendingOrdnance);
+      this.pendingOrdnance = null;
+    }
+    if (this.pendingMode) {
+      this.setMode(this.pendingMode);
+      this.pendingMode = null;
+    }
+    if (this.pendingArenaArgs) {
+      const args = this.pendingArenaArgs;
+      this.pendingArenaArgs = null;
+      this.loadArena(...args);
+    } else {
+      this.loadArena('port_gravel', 3, 2);
+    }
+
+    // Warm up initial Hero cape & Title/Arena frame so first paint is crisp
     this.update(0.016, 0.25);
+    this.heroCape.resetToAnchor(this.hero.chestPivot);
     this.renderer.render(this.scene, this.camera);
 
-    this.attachEvents();
+    this.callbacks.onLoadProgress?.(1, 'ready');
+    this.lastTimeMs = performance.now();
     this.startLoop();
   }
 
@@ -939,6 +1189,10 @@ export class IronCaptainScene {
 
   public setMode(mode: GameModeState): void {
     this.mode = mode;
+    if (!this.isSceneReady) {
+      this.pendingMode = mode;
+      return;
+    }
     if (mode === 'playing') {
       this.hero.bodyPivot.rotation.y = this.playerYaw;
       this.hero.headPivot.rotation.y = 0;
@@ -965,6 +1219,10 @@ export class IronCaptainScene {
 
   public setOrdnance(ammo: AmmoType): void {
     this.activeAmmo = ammo;
+    if (!this.isSceneReady) {
+      this.pendingOrdnance = ammo;
+      return;
+    }
     const mod = computeAmmoAttackModifiers(ammo);
     this.hero.gauntletCoreMat.color.setHex(mod.arcHex);
     this.hero.gauntletCoreMat.emissive.setHex(mod.arcHex);
@@ -980,9 +1238,12 @@ export class IronCaptainScene {
     activeAmmo?: AmmoType;
     isRu?: boolean;
   }): void {
+    if (!this.isSceneReady) {
+      this.pendingExternalState = { ...(this.pendingExternalState ?? {}), ...state };
+    }
     if (typeof state.isMobile === 'boolean' && state.isMobile !== this.isMobile) {
       this.isMobile = state.isMobile;
-      this.targetCamDist = state.isMobile ? Math.max(this.targetCamDist, 12.6) : 11.5;
+      this.cameraCtrl.setTargetDistance(state.isMobile ? Math.max(this.cameraCtrl.targetDistance, 12.6) : 11.5);
     }
     if (state.inputMode) {
       this.inputMode = state.inputMode;
@@ -1012,8 +1273,10 @@ export class IronCaptainScene {
     const enableLights = !this.isSoftwareGl && (quality === 'high' || quality === 'cinematic');
     this.renderer.shadowMap.enabled = enableLights;
     this.keyLight.castShadow = enableLights;
-    this.hero.helmetSpotLight.visible = enableLights;
-    this.hero.helmetBeam.visible = enableLights;
+    if (this.hero) {
+      this.hero.helmetSpotLight.visible = enableLights;
+      this.hero.helmetBeam.visible = enableLights;
+    }
     this.searchSpotLight.visible = enableLights;
 
     const showRays = quality === 'high' || quality === 'cinematic';
@@ -1051,7 +1314,7 @@ export class IronCaptainScene {
       if (mesh.material) {
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const m of mats) {
-          if (!disposedMats.has(m)) {
+          if (!this.sharedArenaMats.has(m) && !disposedMats.has(m)) {
             m.dispose();
             disposedMats.add(m);
           }
@@ -1072,6 +1335,10 @@ export class IronCaptainScene {
     chapterId: ChapterId = 'prolog',
     unlockedLore: ChapterId[] = [],
   ): void {
+    if (!this.isSceneReady || !this.textures) {
+      this.pendingArenaArgs = [theme, objectiveCount, enemyWaves, bonuses, blueprint, chapterId, unlockedLore];
+      return;
+    }
     this.currentTheme = theme;
     this.currentChapterId = chapterId;
     this.relicBonuses = bonuses;
@@ -1128,6 +1395,14 @@ export class IronCaptainScene {
 
     // Clear & dispose previous dynamic arena props cleanly
     this.clearArenaGroup();
+    this.buoyInstanced = null;
+    this.buoyBasePos = [];
+    this.isFlying = false;
+    this.isSwimming = false;
+    this.wasSwimming = false;
+    this.fencingStanceTimer = 0;
+    this.shootRecoilTimer = 0;
+    this.muzzleFlashTimer = 0;
     this.flickerLights = [];
     this.enemies.forEach((e) => {
       this.scene.remove(e.group);
@@ -1136,6 +1411,7 @@ export class IronCaptainScene {
     this.enemies = [];
     for (const b of this.boltPool) {
       b.active = false;
+      b.fromPlayer = false;
       b.mesh.visible = false;
     }
     this.interactables.forEach((n) => {
@@ -1156,18 +1432,14 @@ export class IronCaptainScene {
     this.obstacles = [];
     this.obstacleHitCooldown = 0;
 
-    // Main pier / platform deck (wet industrial steel catching spotlight reflections)
-    const deckGeo = new THREE.BoxGeometry(58, 1.8, 58);
-    const deckMat = new THREE.MeshStandardMaterial({
-      map: this.textures.deckAlbedo,
-      roughnessMap: this.textures.deckRoughness,
-      normalMap: this.textures.deckNormal,
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      roughness: 0.48,
-      metalness: 0.48,
-      color: 0xffffff,
-    });
-    const mainDeck = new THREE.Mesh(deckGeo, deckMat);
+    // Update shared arena material tints in-place (instant chapter load)
+    this.bulbMat.color.setHex(pal.keyColor);
+    this.bulbMat.emissive.setHex(pal.keyColor);
+    this.buoyMat.emissive.setHex(pal.nodeAccent);
+
+    // Expanded main pier / platform deck (92m x 92m wet industrial steel catching spotlight reflections)
+    const deckGeo = new THREE.BoxGeometry(92, 1.8, 92);
+    const mainDeck = new THREE.Mesh(deckGeo, this.deckMat);
     mainDeck.position.y = -0.9;
     mainDeck.receiveShadow = true;
     mainDeck.updateMatrix();
@@ -1177,33 +1449,6 @@ export class IronCaptainScene {
     // Subtle specular rainwater sheen patches with animated raindrop ripples
     const puddleGeo = new THREE.CircleGeometry(1, 20);
     puddleGeo.rotateX(-Math.PI / 2);
-    const puddleMat = new THREE.MeshPhysicalMaterial({
-      color: 0x203a52,
-      roughness: 0.02,
-      metalness: 0.96,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      envMapIntensity: 2.8,
-      transparent: true,
-      opacity: 0.28,
-      depthWrite: false,
-    });
-    puddleMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = this.waterUniforms.uTime;
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vPuddleWorld;')
-        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvPuddleWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying vec3 vPuddleWorld;')
-        .replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-           float r1 = sin(length(vPuddleWorld.xz - vec2(-6.5, 4.2)) * 9.0 - uTime * 5.2);
-           float r2 = sin(length(vPuddleWorld.xz - vec2(7.4, -3.5)) * 8.5 - uTime * 4.7);
-           float ripple = smoothstep(0.65, 1.0, (r1 + r2) * 0.5);
-           diffuseColor.rgb += vec3(0.08, 0.14, 0.18) * ripple;`,
-        );
-    };
     const puddlePlacements: Array<[number, number, number, number, number]> = [
       [-6.5, 4.2, 2.8, 1.9, 0.4],
       [7.4, -3.5, 3.3, 2.2, -0.5],
@@ -1217,9 +1462,15 @@ export class IronCaptainScene {
       [-8.4, 13.5, 2.9, 1.6, 0.6],
       [8.9, 14.1, 2.4, 1.9, -0.45],
       [-16.0, -1.2, 2.6, 1.5, 0.25],
+      [-26.5, 16.0, 3.4, 2.1, 0.3],
+      [27.2, 15.4, 3.1, 2.0, -0.4],
+      [-25.4, -22.8, 3.5, 2.3, 0.6],
+      [26.0, -21.5, 3.2, 1.9, -0.55],
+      [0.0, -29.0, 4.0, 2.2, 0.1],
+      [0.0, 29.5, 3.8, 2.0, -0.15],
     ];
     puddlePlacements.forEach(([px, pz, sx, sz, rot]) => {
-      const puddle = new THREE.Mesh(puddleGeo, puddleMat);
+      const puddle = new THREE.Mesh(puddleGeo, this.puddleMat);
       puddle.position.set(px, 0.014, pz);
       puddle.scale.set(sx, 1, sz);
       puddle.rotation.y = rot;
@@ -1227,43 +1478,37 @@ export class IronCaptainScene {
       this.arenaGroup.add(puddle);
     });
 
-    // Outer lower pier catwalks
-    const walkwayMat = new THREE.MeshStandardMaterial({
-      map: this.textures.rustMetalAlbedo,
-      roughnessMap: this.textures.rustMetalRoughness,
-      normalMap: this.textures.rustNormal,
-      normalScale: new THREE.Vector2(0.8, 0.8),
-      roughness: 0.7,
-      metalness: 0.58,
-      color: 0xffffff,
-    });
-    for (const sx of [-31, 31]) {
-      const cat = new THREE.Mesh(new THREE.BoxGeometry(5, 0.7, 46), walkwayMat);
+    // Outer lower pier catwalks & north cargo apron pier
+    for (const sx of [-49, 49]) {
+      const cat = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.7, 76), this.walkwayMat);
       cat.position.set(sx, -0.55, 0);
       cat.receiveShadow = true;
       cat.updateMatrix();
       cat.matrixAutoUpdate = false;
       this.arenaGroup.add(cat);
     }
+    const northApron = new THREE.Mesh(new THREE.BoxGeometry(82, 0.7, 5.5), this.walkwayMat);
+    northApron.position.set(0, -0.55, -49);
+    northApron.receiveShadow = true;
+    northApron.updateMatrix();
+    northApron.matrixAutoUpdate = false;
+    this.arenaGroup.add(northApron);
 
-    // Instanced Cargo Containers (20 containers around perimeter + tactical lanes)
+    // Instanced Cargo Containers (36 containers across expanded tactical bays & perimeter, keeping center clear)
     const contGeo = new THREE.BoxGeometry(4.4, 2.5, 2.2);
-    const contMat = new THREE.MeshStandardMaterial({
-      map: this.textures.rustMetalAlbedo,
-      roughnessMap: this.textures.rustMetalRoughness,
-      normalMap: this.textures.rustNormal,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      roughness: 0.62,
-      metalness: 0.55,
-    });
-    const contPositions = [
+    const contPositions: Array<[number, number, number]> = [
       [-18, -18, 0.1], [-18, -15.3, -0.05], [17, -18, -0.1], [19, -12, 1.5],
       [-20, 6, 1.55], [20, 8, 1.58], [-12, -21, 0.0], [11, -21, 0.08],
-      [-14, 18, 0.2], [14, 17, -0.15], [-8, -10, 0.15], [9, -11, -0.2],
-      [-23, -4, 1.57], [23, -2, 1.57], [0, -23, 0], [-23, 15, 0.4],
-      [22, 16, -0.35], [-5, 22, 0.05], [7, 22, -0.08], [-18, -18, 0.1],
+      [-14, 18, 0.2], [14, 17, -0.15], [-9, -11, 0.15], [10, -11, -0.2],
+      [-26, -4, 1.57], [26, -2, 1.57], [0, -31, 0], [-27, 17, 0.4],
+      [27, 17, -0.35], [-10, 27, 0.05], [10, 27, -0.08],
+      [-34, -26, 0.08], [-34, -23.2, -0.04], [34, -26, -0.08], [35, -18, 1.52],
+      [-36, 4, 1.56], [36, 5, 1.58], [-35, 26, 0.24], [34, 26, -0.22],
+      [-24, -34, 0.02], [24, -34, -0.04], [-11, -35, 0.12], [12, -35, -0.1],
+      [-24, 34, 0.15], [24, 34, -0.14], [-38, -11, 1.57], [38, -10, 1.57],
+      [-34, -26, 0.08],
     ];
-    this.containerInstances = new THREE.InstancedMesh(contGeo, contMat, contPositions.length);
+    this.containerInstances = new THREE.InstancedMesh(contGeo, this.contMat, contPositions.length);
     this.containerInstances.castShadow = true;
     this.containerInstances.receiveShadow = true;
     const paletteHex = [0x6e3528, 0x2c4863, 0x735b2a, 0x2f5446, 0x4b4f58];
@@ -1280,7 +1525,7 @@ export class IronCaptainScene {
       _color.setHex(paletteHex[idx % paletteHex.length]);
       this.containerInstances!.setColorAt(idx, _color);
 
-      if (!isUpper && Math.abs(x) < 25 && Math.abs(z) < 25) {
+      if (!isUpper && Math.abs(x) < 42 && Math.abs(z) < 42) {
         const hw = Math.abs(Math.cos(rot)) * 2.2 + Math.abs(Math.sin(rot)) * 1.1;
         const hd = Math.abs(Math.sin(rot)) * 2.2 + Math.abs(Math.cos(rot)) * 1.1;
         this.obstacles.push({ x, z, rx: hw + 0.45, rz: hd + 0.45 });
@@ -1293,23 +1538,21 @@ export class IronCaptainScene {
     this.containerInstances.matrixAutoUpdate = false;
     this.arenaGroup.add(this.containerInstances);
 
-    // Harbor Mooring Bollards + Instanced Lantern Posts (4 corners, 2 draw calls instead of 8)
+    // Instanced Lantern Posts (8 posts across inner & outer quadrants, 4 active PointLights for low shader cost)
     const postGeo = new THREE.CylinderGeometry(0.14, 0.2, 4.2, 8);
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x242b35, metalness: 0.8, roughness: 0.4 });
     const bulbGeo = new THREE.SphereGeometry(0.28, 10, 10);
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: pal.keyColor,
-      emissive: pal.keyColor,
-      emissiveIntensity: 2.5,
-    });
     const lanternSpots: Array<[number, number]> = [
-      [-15, -14],
-      [15, -14],
-      [-15, 14],
-      [15, 14],
+      [-18, -18],
+      [18, -18],
+      [-18, 18],
+      [18, 18],
+      [-34, -32],
+      [34, -32],
+      [-34, 32],
+      [34, 32],
     ];
-    const postInst = new THREE.InstancedMesh(postGeo, postMat, lanternSpots.length);
-    const bulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, lanternSpots.length);
+    const postInst = new THREE.InstancedMesh(postGeo, this.postMat, lanternSpots.length);
+    const bulbInst = new THREE.InstancedMesh(bulbGeo, this.bulbMat, lanternSpots.length);
     _quat.identity();
     _scale.set(1, 1, 1);
     lanternSpots.forEach(([lx, lz], idx) => {
@@ -1320,10 +1563,12 @@ export class IronCaptainScene {
       _mat4.compose(_v1, _quat, _scale);
       bulbInst.setMatrixAt(idx, _mat4);
 
-      const pt = new THREE.PointLight(pal.keyColor, 6.5, 22, 1.6);
-      pt.position.set(lx, 4.2, lz);
-      this.arenaGroup.add(pt);
-      this.flickerLights.push(pt);
+      if (idx < 4) {
+        const pt = new THREE.PointLight(pal.keyColor, 7.2, 28, 1.5);
+        pt.position.set(lx, 4.2, lz);
+        this.arenaGroup.add(pt);
+        this.flickerLights.push(pt);
+      }
     });
     postInst.instanceMatrix.needsUpdate = true;
     bulbInst.instanceMatrix.needsUpdate = true;
@@ -1335,20 +1580,16 @@ export class IronCaptainScene {
     bulbInst.matrixAutoUpdate = false;
     this.arenaGroup.add(postInst, bulbInst);
 
-    // Instanced Steel Mooring Bollards around dock perimeter (1 single draw call for 12 cleats)
+    // Instanced Steel Mooring Bollards around expanded 92x92 dock perimeter (1 draw call for 24 cleats)
     const bollardGeo = new THREE.CylinderGeometry(0.28, 0.38, 0.88, 10);
-    const bollardMat = new THREE.MeshStandardMaterial({
-      color: 0x3b4452,
-      metalness: 0.85,
-      roughness: 0.38,
-      normalMap: this.textures.rustNormal,
-    });
     const bollardCoords: Array<[number, number]> = [
-      [-26, -24], [-13, -26], [13, -26], [26, -24],
-      [-26, 24], [-13, 26], [13, 26], [26, 24],
-      [-27, -8], [-27, 8], [27, -8], [27, 8],
+      [-42, -40], [-26, -43], [-10, -43], [10, -43], [26, -43], [42, -40],
+      [-42, 40], [-26, 43], [-10, 43], [10, 43], [26, 43], [42, 40],
+      [-44, -28], [-44, -14], [-44, 0], [-44, 14], [-44, 28],
+      [44, -28], [44, -14], [44, 0], [44, 14], [44, 28],
+      [-34, -43], [34, 43],
     ];
-    const bollardInst = new THREE.InstancedMesh(bollardGeo, bollardMat, bollardCoords.length);
+    const bollardInst = new THREE.InstancedMesh(bollardGeo, this.bollardMat, bollardCoords.length);
     bollardInst.castShadow = true;
     bollardInst.receiveShadow = true;
     bollardCoords.forEach(([bx, bz], idx) => {
@@ -1364,19 +1605,37 @@ export class IronCaptainScene {
     bollardInst.matrixAutoUpdate = false;
     this.arenaGroup.add(bollardInst);
 
-    // Instanced Yellow-Black Hazard Stanchions framing the dock walkway (1 draw call for 16 posts)
+    // Instanced Bobbing Harbor Channel Buoys around outer basin (1 draw call for 24 beacons)
+    const buoyGeo = new THREE.CylinderGeometry(0.24, 0.42, 1.35, 10);
+    const buoyCount = 24;
+    this.buoyInstanced = new THREE.InstancedMesh(buoyGeo, this.buoyMat, buoyCount);
+    this.buoyInstanced.castShadow = false;
+    this.buoyInstanced.receiveShadow = true;
+    _quat.identity();
+    _scale.setScalar(1);
+    for (let bi = 0; bi < buoyCount; bi++) {
+      const ang = (bi / buoyCount) * Math.PI * 2 + 0.14;
+      const dist = 54 + (bi % 2) * 5.5;
+      const bx = Math.cos(ang) * dist;
+      const bz = Math.sin(ang) * dist;
+      this.buoyBasePos.push({ x: bx, z: bz, phase: bi * 0.72 });
+      _v1.set(bx, -0.58, bz);
+      _mat4.compose(_v1, _quat, _scale);
+      this.buoyInstanced.setMatrixAt(bi, _mat4);
+    }
+    this.buoyInstanced.instanceMatrix.needsUpdate = true;
+    this.buoyInstanced.computeBoundingSphere();
+    this.arenaGroup.add(this.buoyInstanced);
+
+    // Instanced Yellow-Black Hazard Stanchions framing the expanded dock edges (1 draw call for 28 posts)
     const stanchionGeo = new THREE.BoxGeometry(0.24, 1.05, 0.24);
-    const stanchionMat = new THREE.MeshStandardMaterial({
-      map: this.textures.hazardAlbedo,
-      roughness: 0.48,
-      metalness: 0.6,
-    });
     const stanchionCoords: Array<[number, number]> = [
-      [-28.2, -20], [-28.2, -12], [-28.2, -4], [-28.2, 4], [-28.2, 12], [-28.2, 20],
-      [28.2, -20], [28.2, -12], [28.2, -4], [28.2, 4], [28.2, 12], [28.2, 20],
-      [-18, 27.5], [-6, 27.5], [6, 27.5], [18, 27.5],
+      [-45, -36], [-45, -24], [-45, -12], [-45, 0], [-45, 12], [-45, 24], [-45, 36],
+      [45, -36], [45, -24], [45, -12], [45, 0], [45, 12], [45, 24], [45, 36],
+      [-36, 44.8], [-24, 44.8], [-12, 44.8], [0, 44.8], [12, 44.8], [24, 44.8], [36, 44.8],
+      [-36, -44.8], [-24, -44.8], [-12, -44.8], [0, -44.8], [12, -44.8], [24, -44.8], [36, -44.8],
     ];
-    const stanchionInst = new THREE.InstancedMesh(stanchionGeo, stanchionMat, stanchionCoords.length);
+    const stanchionInst = new THREE.InstancedMesh(stanchionGeo, this.stanchionMat, stanchionCoords.length);
     stanchionInst.castShadow = true;
     stanchionInst.receiveShadow = true;
     stanchionCoords.forEach(([sx, sz], idx) => {
@@ -1392,20 +1651,15 @@ export class IronCaptainScene {
     stanchionInst.matrixAutoUpdate = false;
     this.arenaGroup.add(stanchionInst);
 
-    // Instanced Harbor Steam Conduits along pier flanks (1 single draw call for 8 pipe spans)
+    // Instanced Harbor Steam Conduits along expanded pier flanks (1 single draw call for 14 pipe spans)
     const pipeGeo = new THREE.CylinderGeometry(0.18, 0.18, 12, 10);
     pipeGeo.rotateX(Math.PI / 2);
-    const pipeMat = new THREE.MeshStandardMaterial({
-      color: 0x3b4452,
-      metalness: 0.86,
-      roughness: 0.34,
-      normalMap: this.textures.rustNormal,
-    });
     const pipeCoords: Array<[number, number]> = [
-      [-28.8, -16], [-28.8, -4], [-28.8, 8], [-28.8, 20],
-      [28.8, -16], [28.8, -4], [28.8, 8], [28.8, 20],
+      [-45.6, -34], [-45.6, -21], [-45.6, -8], [-45.6, 5], [-45.6, 18], [-45.6, 31],
+      [45.6, -34], [45.6, -21], [45.6, -8], [45.6, 5], [45.6, 18], [45.6, 31],
+      [-45.6, 40], [45.6, 40],
     ];
-    const pipeInst = new THREE.InstancedMesh(pipeGeo, pipeMat, pipeCoords.length);
+    const pipeInst = new THREE.InstancedMesh(pipeGeo, this.pipeMat, pipeCoords.length);
     pipeInst.castShadow = true;
     pipeInst.receiveShadow = true;
     pipeCoords.forEach(([px, pz], idx) => {
@@ -1421,19 +1675,15 @@ export class IronCaptainScene {
     pipeInst.matrixAutoUpdate = false;
     this.arenaGroup.add(pipeInst);
 
-    // Instanced Wooden Pier Cargo Pallets & Rubber Dock Edge Fenders (16 instances, 2 draw calls)
+    // Instanced Wooden Pier Cargo Pallets & Rubber Dock Edge Fenders
     const palletGeo = new THREE.BoxGeometry(1.6, 0.18, 1.3);
-    const palletMat = new THREE.MeshStandardMaterial({
-      color: 0x6b4c32,
-      roughness: 0.86,
-      metalness: 0.08,
-      normalMap: this.textures.deckNormal,
-    });
     const palletCoords: Array<[number, number, number]> = [
       [-15.2, 8.8, 0.2], [15.4, 9.2, -0.35], [-16.2, -9.8, 0.55], [14.8, -9.2, -0.18],
       [-7.2, 17.5, 0.1], [7.8, 17.8, -0.25], [-19.4, 1.2, 1.4], [19.6, 2.4, -1.2],
+      [-28.4, -14.2, 0.45], [28.6, -13.4, -0.3], [-29.2, 19.6, -0.2], [29.4, 20.1, 0.35],
+      [-14.5, -28.0, 0.6], [14.8, -28.4, -0.42],
     ];
-    const palletInst = new THREE.InstancedMesh(palletGeo, palletMat, palletCoords.length);
+    const palletInst = new THREE.InstancedMesh(palletGeo, this.palletMat, palletCoords.length);
     palletInst.receiveShadow = true;
     palletCoords.forEach(([px, pz, rot], idx) => {
       _v1.set(px, 0.09, pz);
@@ -1449,16 +1699,11 @@ export class IronCaptainScene {
     this.arenaGroup.add(palletInst);
 
     const fenderGeo = new THREE.BoxGeometry(0.42, 0.72, 2.4);
-    const fenderMat = new THREE.MeshStandardMaterial({
-      color: 0x171a20,
-      roughness: 0.88,
-      metalness: 0.1,
-    });
     const fenderCoords: Array<[number, number]> = [
-      [-29.1, -18], [-29.1, -6], [-29.1, 6], [-29.1, 18],
-      [29.1, -18], [29.1, -6], [29.1, 6], [29.1, 18],
+      [-46.2, -34], [-46.2, -22], [-46.2, -10], [-46.2, 2], [-46.2, 14], [-46.2, 26], [-46.2, 38],
+      [46.2, -34], [46.2, -22], [46.2, -10], [46.2, 2], [46.2, 14], [46.2, 26], [46.2, 38],
     ];
-    const fenderInst = new THREE.InstancedMesh(fenderGeo, fenderMat, fenderCoords.length);
+    const fenderInst = new THREE.InstancedMesh(fenderGeo, this.fenderMat, fenderCoords.length);
     fenderInst.receiveShadow = true;
     fenderCoords.forEach(([fx, fz], idx) => {
       _v1.set(fx, -0.2, fz);
@@ -1473,21 +1718,16 @@ export class IronCaptainScene {
     fenderInst.matrixAutoUpdate = false;
     this.arenaGroup.add(fenderInst);
 
-    // Instanced Steel Mooring Cable Spools along outer pier berth (1 draw call for 10 heavy drums)
+    // Instanced Steel Mooring Cable Spools along outer pier berth (1 draw call for 14 heavy drums)
     const spoolGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.68, 12);
     spoolGeo.rotateZ(Math.PI / 2);
-    const spoolMat = new THREE.MeshStandardMaterial({
-      color: 0x3f4754,
-      metalness: 0.72,
-      roughness: 0.48,
-      normalMap: this.textures.rustNormal,
-    });
     const spoolCoords: Array<[number, number, number]> = [
-      [-24.2, -16.5, 0.3], [-24.5, 11.5, -0.4], [24.2, -15.5, 0.5], [24.0, 12.5, -0.25],
-      [-16.8, -24.4, 1.4], [16.5, -24.2, 1.55], [-16.2, 24.4, 1.5], [16.4, 24.2, -1.4],
-      [-21.2, -9.4, 0.7], [21.0, -7.8, -0.6],
+      [-39.2, -24.5, 0.3], [-39.5, 16.5, -0.4], [39.2, -23.5, 0.5], [39.0, 17.5, -0.25],
+      [-24.8, -39.4, 1.4], [24.5, -39.2, 1.55], [-24.2, 39.4, 1.5], [24.4, 39.2, -1.4],
+      [-31.2, -12.4, 0.7], [31.0, -10.8, -0.6],
+      [-40.5, -2.5, 0.2], [40.5, 3.2, -0.35], [-12.0, 39.5, 1.3], [12.0, -39.5, 1.45],
     ];
-    const spoolInst = new THREE.InstancedMesh(spoolGeo, spoolMat, spoolCoords.length);
+    const spoolInst = new THREE.InstancedMesh(spoolGeo, this.spoolMat, spoolCoords.length);
     spoolInst.castShadow = true;
     spoolInst.receiveShadow = true;
     spoolCoords.forEach(([sx, sz, rot], idx) => {
@@ -1520,8 +1760,9 @@ export class IronCaptainScene {
     this.playerPos.set(0, 0, 13);
     this.playerVelY = 0;
     this.playerYaw = 0;
-    this.camYaw = 0;
-    this.camLookPos.set(0, 1.55, 13);
+    this.cameraCtrl.yaw = 0;
+    this.cameraCtrl.lookPos.set(0, 1.55, 13);
+    this.setTarget(null);
     this.onGround = true;
     this.objectivesCleared = 0;
     this.objectivesTotal = objectiveCount;
@@ -1538,13 +1779,13 @@ export class IronCaptainScene {
     this.dashTimer = 0;
     this.dashInvulnTimer = 0;
 
-    // Spawn Blueprint Physics/Timing Obstacles (steam vents, swinging beams, moving presses, laser cordons)
+    // Spawn Blueprint Physics/Timing Obstacles across expanded tactical lanes
     if (blueprint && blueprint.obstacleCount > 0) {
       const obstacleSpots: Array<[number, number, 'x' | 'z']> = [
-        [-5, 4, 'x'],
-        [5, -3, 'z'],
-        [0, -9, 'x'],
-        [-11, -6, 'z'],
+        [-8, 5, 'x'],
+        [9, -4, 'z'],
+        [0, -14, 'x'],
+        [-17, -9, 'z'],
       ];
       for (let i = 0; i < blueprint.obstacleCount; i++) {
         const [ox, oz, axis] = obstacleSpots[i % obstacleSpots.length];
@@ -1561,12 +1802,12 @@ export class IronCaptainScene {
       }
     }
 
-    // Spawn Interactable Objectives (Cargo Crates / Dispatch Levers)
+    // Spawn Interactable Objectives (Cargo Crates / Dispatch Levers) across expanded pier zones
     const objSpots = [
-      new THREE.Vector3(-10, 0, 2),
-      new THREE.Vector3(10, 0, 1),
-      new THREE.Vector3(0, 0, -14),
-      new THREE.Vector3(-12, 0, -11),
+      new THREE.Vector3(-18, 0, 3),
+      new THREE.Vector3(18, 0, 2),
+      new THREE.Vector3(0, 0, -24),
+      new THREE.Vector3(-22, 0, -19),
     ];
     for (let i = 0; i < objectiveCount; i++) {
       const node = createInteractableNode(
@@ -1586,7 +1827,7 @@ export class IronCaptainScene {
       const bypassNode = createInteractableNode(
         'bypass_shortcut',
         this.isRu ? 'Обходной ретранслятор' : 'Relic Bypass Relay',
-        new THREE.Vector3(-13.5, 0, 7.5),
+        new THREE.Vector3(-23, 0, 10),
         0xf2cb77,
         this.isSoftwareGl,
         true,
@@ -1601,7 +1842,7 @@ export class IronCaptainScene {
       const loreNode = createLoreBeaconNode(
         `lore_${chapterId}`,
         loreEntry ? loreEntry.code : this.isRu ? 'ЧЁРНЫЙ ЯЩИК' : 'BLACK BOX LOG',
-        new THREE.Vector3(13.5, 0, 7.5),
+        new THREE.Vector3(23, 0, 10),
         this.isSoftwareGl,
       );
       this.scene.add(loreNode.group);
@@ -1612,7 +1853,7 @@ export class IronCaptainScene {
     const archetypes: Array<'enforcer' | 'skimmer' | 'warden'> = ['enforcer', 'skimmer', 'warden'];
     const totalEnemies = Math.max(3, enemyWaves * 2 + 1);
     const enemySpots = [
-      [-6, -5], [6, -5], [0, -11], [-12, -3], [12, -4], [-4, -15], [7, -14],
+      [-7, -6], [7, -6], [0, -16], [-19, -5], [19, -5], [-9, -22], [10, -21],
     ];
     for (let i = 0; i < totalEnemies; i++) {
       const arch = archetypes[i % archetypes.length];
@@ -1620,12 +1861,18 @@ export class IronCaptainScene {
       const diffHp =
         this.difficulty === 'story' ? Math.round(baseHp * 0.75) : this.difficulty === 'hardcore' ? Math.round(baseHp * 1.25) : baseHp;
       const enemy = createEnemyModel(this.nextEnemyId++, arch, this.textures, diffHp);
+      enemy.group.userData.enemyId = enemy.id;
       const [ex, ez] = enemySpots[i % enemySpots.length];
-      enemy.group.position.set(ex + (i > 6 ? 2 : 0), 0, ez);
+      enemy.group.position.set(ex + (i > 6 ? 3 : 0), 0, ez);
       enemy.homePos.copy(enemy.group.position);
       this.scene.add(enemy.group);
       this.enemies.push(enemy);
     }
+
+    this.hero.group.position.set(this.playerPos.x, 0, this.playerPos.z);
+    this.hero.bodyPivot.position.y = this.playerPos.y;
+    this.hero.bodyPivot.rotation.y = this.playerYaw;
+    this.heroCape?.resetToAnchor(this.hero.chestPivot);
 
     if (this.mode === 'playing') {
       this.updateCamera(1);
@@ -1634,14 +1881,35 @@ export class IronCaptainScene {
   }
 
   public triggerAttack(): void {
-    if (this.mode !== 'playing' || this.attackCooldown > 0) return;
+    if (!this.isSceneReady || !this.controlsActive || this.mode !== 'playing' || this.attackCooldown > 0) return;
+    // Auto-target facing: orient Hero toward locked target when attacking (camera stays steady)
+    const activeTarget = this.getValidTargetEnemy();
+    if (activeTarget) {
+      this.playerYaw = computeFacingYawToTarget(
+        this.playerPos.x,
+        this.playerPos.z,
+        activeTarget.group.position.x,
+        activeTarget.group.position.z,
+        this.playerYaw,
+      );
+      this.hero.bodyPivot.rotation.y = this.playerYaw;
+    }
+
     this.attackCooldown = 0.34;
     this.comboStep = (this.comboStep % 3) + 1;
     const isFinisher = this.comboStep === 3;
     const ammoMod = computeAmmoAttackModifiers(this.activeAmmo);
 
+    this.fencingStanceTimer = 1.65;
+    this.shootRecoilTimer = 0.24;
+    this.muzzleFlashTimer = 0.085;
+    this.hero.muzzleFlashMesh.visible = true;
+    (this.hero.muzzleFlashMesh.material as THREE.MeshBasicMaterial).color.setHex(ammoMod.arcHex);
+    soundEngine.playCutlassSlash(this.comboStep);
+    soundEngine.playOrdnanceShot(this.activeAmmo);
+
     this.strikeArcTimer = 0.18;
-    this.strikeArcMesh.position.set(this.playerPos.x, 1.05, this.playerPos.z);
+    this.strikeArcMesh.position.set(this.playerPos.x, this.playerPos.y + 1.05, this.playerPos.z);
     this.strikeArcMesh.rotation.y = this.playerYaw;
     const arcScale = (isFinisher ? 1.24 : 1.0) * (this.activeAmmo === 'grape' ? 1.18 : 1.0);
     this.strikeArcMesh.scale.setScalar(arcScale);
@@ -1651,14 +1919,37 @@ export class IronCaptainScene {
 
     this.squashX = isFinisher ? 1.22 : 1.14;
     this.squashY = isFinisher ? 0.84 : 0.92;
-    this.hero.rightArm.rotation.x = -1.45;
-    this.hero.leftArm.rotation.x = isFinisher ? -1.25 : 0.45;
+    this.hero.rightArm.rotation.x = this.comboStep === 2 ? -1.15 : -1.52;
+    this.hero.leftArm.rotation.x = isFinisher ? -1.25 : 0.55;
 
     const fx = -Math.sin(this.playerYaw);
     const fz = -Math.cos(this.playerYaw);
+    const rx = Math.cos(this.playerYaw);
+    const rz = -Math.sin(this.playerYaw);
     const reach = (isFinisher ? 3.55 : 3.2) + ammoMod.rangeBonus;
     const rawBaseDmg = computeCombatDamage(isFinisher ? 44 : 28, this.difficulty, true, false);
     const baseDmg = Math.max(1, Math.round(rawBaseDmg * ammoMod.damageMult));
+
+    // Fire pooled Hero Ordnance Projectiles from right gauntlet emitter barrel
+    const projSpec = computePlayerProjectileSpec(this.activeAmmo, rawBaseDmg);
+    for (let k = 0; k < projSpec.count; k++) {
+      let slot = this.boltPool.find((b) => !b.active);
+      if (!slot) slot = this.boltPool[0];
+      const spreadOff = projSpec.count > 1 ? (k - (projSpec.count - 1) * 0.5) * projSpec.spreadRad : 0;
+      const shotYaw = this.playerYaw + spreadOff;
+      const sx = -Math.sin(shotYaw);
+      const sz = -Math.cos(shotYaw);
+      slot.active = true;
+      slot.fromPlayer = true;
+      slot.mesh.visible = true;
+      slot.mesh.scale.setScalar(projSpec.scale);
+      (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(projSpec.colorHex);
+      slot.pos.set(this.playerPos.x + fx * 0.85 + rx * 0.36, this.playerPos.y + 1.22, this.playerPos.z + fz * 0.85 + rz * 0.36);
+      slot.vel.set(sx * projSpec.speed, 0, sz * projSpec.speed);
+      slot.life = projSpec.lifeSec;
+      slot.damage = projSpec.damage;
+    }
+
     const minDot = this.activeAmmo === 'grape' ? -0.25 : 0.15;
     const dmgColor =
       this.activeAmmo === 'grape'
@@ -1693,8 +1984,8 @@ export class IronCaptainScene {
           }
           const kb = (isFinisher ? 1.85 : 0.75) * ammoMod.knockbackMult;
           if (dist > 0.01) {
-            enemy.group.position.x = THREE.MathUtils.clamp(enemy.group.position.x + (dx / dist) * kb, -25, 25);
-            enemy.group.position.z = THREE.MathUtils.clamp(enemy.group.position.z + (dz / dist) * kb, -25, 25);
+            enemy.group.position.x = THREE.MathUtils.clamp(enemy.group.position.x + (dx / dist) * kb, -43, 43);
+            enemy.group.position.z = THREE.MathUtils.clamp(enemy.group.position.z + (dz / dist) * kb, -43, 43);
           }
           this.comboCount++;
           this.comboTimer = 4.2;
@@ -1770,6 +2061,7 @@ export class IronCaptainScene {
 
     soundEngine.playGauntletSwing(this.comboStep, hitAny);
     if (hitAny) {
+      this.hitstopTimer = Math.max(this.hitstopTimer, isFinisher ? 0.088 : 0.052);
       this.trauma = Math.min(1, this.trauma + (isFinisher ? 0.34 : 0.16));
       this.fovKick = Math.max(this.fovKick, isFinisher ? 2.2 : 1.1);
       this.spawnSparks(
@@ -1784,17 +2076,19 @@ export class IronCaptainScene {
   }
 
   public triggerDash(): void {
-    if (this.mode !== 'playing' || this.dashCooldown > 0 || this.energy < 30) return;
-    let fwd = 0;
-    let right = 0;
-    if (this.keysDown.has(this.keybindings.moveForward)) fwd += 1;
-    if (this.keysDown.has(this.keybindings.moveBackward)) fwd -= 1;
-    if (this.keysDown.has(this.keybindings.strafeRight)) right += 1;
-    if (this.keysDown.has(this.keybindings.strafeLeft)) right -= 1;
-    if (Math.abs(this.virtualMoveZ) > 0.1) fwd -= this.virtualMoveZ;
-    if (Math.abs(this.virtualMoveX) > 0.1) right += this.virtualMoveX;
+    if (!this.isSceneReady || !this.controlsActive || this.mode !== 'playing' || this.dashCooldown > 0 || this.energy < 30) return;
+    const axes = resolveMovementAxes({
+      reactInput: this.reactInput,
+      keyForward: this.keysDown.has(this.keybindings.moveForward) || this.keysDown.has('ArrowUp'),
+      keyBackward: this.keysDown.has(this.keybindings.moveBackward) || this.keysDown.has('ArrowDown'),
+      keyLeft: this.keysDown.has(this.keybindings.strafeLeft) || this.keysDown.has('ArrowLeft'),
+      keyRight: this.keysDown.has(this.keybindings.strafeRight) || this.keysDown.has('ArrowRight'),
+      mouseBothRun: this.lmbDown && this.rmbDown,
+      virtualMoveX: this.virtualMoveX,
+      virtualMoveZ: this.virtualMoveZ,
+    });
 
-    const moveVec = computeCameraMovementVector(this.camYaw, fwd, right);
+    const moveVec = computeCameraMovementVector(this.cameraCtrl.yaw, axes.fwd, axes.right);
     const dv = computeDashVector(moveVec.x, moveVec.z, this.playerYaw);
 
     this.energy = Math.max(0, this.energy - 30);
@@ -1842,7 +2136,18 @@ export class IronCaptainScene {
   }
 
   public triggerCraneMoment(): void {
-    if (this.mode !== 'playing' || this.craneCooldown > 0) return;
+    if (!this.isSceneReady || !this.controlsActive || this.mode !== 'playing' || this.craneCooldown > 0) return;
+    const activeTarget = this.getValidTargetEnemy();
+    if (activeTarget) {
+      this.playerYaw = computeFacingYawToTarget(
+        this.playerPos.x,
+        this.playerPos.z,
+        activeTarget.group.position.x,
+        activeTarget.group.position.z,
+        this.playerYaw,
+      );
+      this.hero.bodyPivot.rotation.y = this.playerYaw;
+    }
     this.craneCooldown = Number((4.5 * this.relicBonuses.craneCooldownMult).toFixed(2));
     this.craneDropAnim = 1.0;
     this.craneGestureTimer = 0.55;
@@ -1908,23 +2213,36 @@ export class IronCaptainScene {
   }
 
   public triggerGrapple(): void {
-    if (this.mode !== 'playing' || this.grappleCooldown > 0) return;
+    if (!this.isSceneReady || !this.controlsActive || this.mode !== 'playing' || this.grappleCooldown > 0) return;
     this.grappleCooldown = Number((2.4 * this.relicBonuses.grappleCooldownMult).toFixed(2));
     soundEngine.playGrapple();
     this.trauma = Math.min(1, this.trauma + 0.2);
     this.fovKick = Math.max(this.fovKick, 2.0);
 
-    let best: EnemyRig | null = null;
-    let bestDist = 14.0;
-    for (const e of this.enemies) {
-      if (e.dead) continue;
-      const d = e.group.position.distanceTo(this.playerPos);
-      if (d < bestDist) {
-        bestDist = d;
-        best = e;
+    let best: EnemyRig | null = this.getValidTargetEnemy();
+    let bestDist = best ? best.group.position.distanceTo(this.playerPos) : 14.0;
+    if (!best || bestDist > 14.0) {
+      best = null;
+      bestDist = 14.0;
+      for (const e of this.enemies) {
+        if (e.dead) continue;
+        const d = e.group.position.distanceTo(this.playerPos);
+        if (d < bestDist) {
+          bestDist = d;
+          best = e;
+        }
       }
     }
     if (best) {
+      this.setTarget(best.group);
+      this.playerYaw = computeFacingYawToTarget(
+        this.playerPos.x,
+        this.playerPos.z,
+        best.group.position.x,
+        best.group.position.z,
+        this.playerYaw,
+      );
+      this.hero.bodyPivot.rotation.y = this.playerYaw;
       this.grappleTimer = 0.28;
       const posAttr = this.grappleLine.geometry.getAttribute('position') as THREE.BufferAttribute;
       posAttr.setXYZ(0, this.playerPos.x, 1.3, this.playerPos.z);
@@ -1949,7 +2267,7 @@ export class IronCaptainScene {
   }
 
   public triggerSlam(): void {
-    if (this.mode !== 'playing' || this.slamCooldown > 0) return;
+    if (!this.isSceneReady || this.mode !== 'playing' || this.slamCooldown > 0) return;
     this.slamCooldown = Number((3.2 * this.relicBonuses.slamCooldownMult).toFixed(2));
     this.shockwaveTimer = 0.45;
     this.shockwaveRing.position.set(this.playerPos.x, 0.14, this.playerPos.z);
@@ -1984,12 +2302,12 @@ export class IronCaptainScene {
   }
 
   public triggerJump(): void {
-    if (this.mode !== 'playing') return;
+    if (!this.isSceneReady || this.mode !== 'playing') return;
     this.jumpBufferTimer = 0.12;
   }
 
   public triggerInteract(): void {
-    if (this.mode !== 'playing') return;
+    if (!this.isSceneReady || this.mode !== 'playing') return;
     const range = 3.6 + this.relicBonuses.interactRangeBonus;
     for (const node of this.interactables) {
       if (node.completed) continue;
@@ -2084,9 +2402,83 @@ export class IronCaptainScene {
     this.virtualMoveZ = THREE.MathUtils.clamp(z, -1, 1);
   }
 
+  public setInputState(state: Partial<DirectionalInputState>): void {
+    this.reactInput = { ...this.reactInput, ...state };
+  }
+
+  public setControlsActive(active: boolean): void {
+    this.controlsActive = active;
+    if (!active) {
+      this.keysDown.clear();
+      this.reactInput = { forward: false, backward: false, left: false, right: false };
+      this.lmbDown = false;
+      this.rmbDown = false;
+      this.virtualMoveX = 0;
+      this.virtualMoveZ = 0;
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+    }
+  }
+
+  public setTarget(targetObject: THREE.Object3D | null): void {
+    if (!targetObject) {
+      this.currentTarget = null;
+      if (this.targetLockRing) this.targetLockRing.visible = false;
+      return;
+    }
+    const enemy = this.findEnemyByObject(targetObject);
+    if (enemy && enemy.dead) {
+      this.currentTarget = null;
+      if (this.targetLockRing) this.targetLockRing.visible = false;
+      return;
+    }
+    this.currentTarget = enemy ? enemy.group : targetObject;
+  }
+
+  public cycleTarget(): void {
+    const alive = this.enemies
+      .filter((e) => !e.dead)
+      .sort(
+        (a, b) =>
+          a.group.position.distanceToSquared(this.playerPos) -
+          b.group.position.distanceToSquared(this.playerPos),
+      );
+    if (alive.length === 0) {
+      this.setTarget(null);
+      return;
+    }
+    const curIdx = alive.findIndex((e) => e.group === this.currentTarget);
+    const next = curIdx >= 0 ? alive[(curIdx + 1) % alive.length] : alive[0];
+    this.setTarget(next.group);
+    this.pushHud(true);
+  }
+
+  private findEnemyByObject(obj: THREE.Object3D | null): EnemyRig | null {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const id = cur.userData?.enemyId;
+      if (typeof id === 'number') {
+        return this.enemies.find((e) => e.id === id) ?? null;
+      }
+      if (cur === this.scene) break;
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  private getValidTargetEnemy(): EnemyRig | null {
+    if (!this.currentTarget) return null;
+    const enemy = this.findEnemyByObject(this.currentTarget);
+    if (!enemy || enemy.dead) {
+      this.setTarget(null);
+      return null;
+    }
+    return enemy;
+  }
+
   public orbitBy(deltaYaw: number, deltaPitch: number): void {
-    this.camYaw -= deltaYaw;
-    this.camPitch = THREE.MathUtils.clamp(this.camPitch + deltaPitch, 0.12, 1.25);
+    this.cameraCtrl.orbitBy(deltaYaw, deltaPitch);
   }
 
   private damageEnemy(enemy: EnemyRig, rawDmg: number, color: string, isHeavy: boolean): void {
@@ -2130,6 +2522,11 @@ export class IronCaptainScene {
       enemy.dead = true;
       enemy.koTimer = 0.42;
       enemy.windupActive = false;
+      if (this.currentTarget === enemy.group) {
+        this.setTarget(null);
+      }
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.072);
+      this.trauma = Math.min(1, this.trauma + 0.28);
       (enemy.telegraphRing.material as THREE.MeshBasicMaterial).opacity = 0;
       this.score += Math.round(200 * computeComboMultiplier(this.comboCount));
       this.spawnSparks(enemy.group.position.x, 1.1, enemy.group.position.z, 20, 0xf2cb77);
@@ -2257,12 +2654,13 @@ export class IronCaptainScene {
     const dom = this.renderer.domElement;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (this.mode !== 'playing') return;
+      if (!this.isSceneReady || this.mode !== 'playing') return;
       if (e.code === this.keybindings.pause || e.code === 'KeyP') {
         e.preventDefault();
         this.callbacks.onPauseRequested();
         return;
       }
+      if (!this.controlsActive) return;
       if (!this.keysDown.has(e.code)) {
         if (e.code === this.keybindings.jump) this.triggerJump();
         else if (e.code === this.keybindings.attack) this.triggerAttack();
@@ -2271,6 +2669,7 @@ export class IronCaptainScene {
         else if (e.code === this.keybindings.skillGrapple) this.triggerGrapple();
         else if (e.code === this.keybindings.skillSlam) this.triggerSlam();
         else if (e.code === this.keybindings.interact) this.triggerInteract();
+        else if (e.code === 'KeyR') this.cycleTarget();
       }
       this.keysDown.add(e.code);
     };
@@ -2283,13 +2682,14 @@ export class IronCaptainScene {
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (this.mode !== 'playing') return;
+      if (!this.isSceneReady || !this.controlsActive || this.mode !== 'playing' || e.target !== dom) return;
       soundEngine.unlock();
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
       if (e.button === 0) {
         this.lmbDown = true;
         this.lmbDownAt = performance.now();
         this.lmbDragDist = 0;
-        dom.requestPointerLock?.();
       } else if (e.button === 2) {
         this.rmbDown = true;
         this.rmbDownAt = performance.now();
@@ -2301,46 +2701,72 @@ export class IronCaptainScene {
     const onMouseUp = (e: MouseEvent) => {
       if (e.button === 0) {
         const heldMs = performance.now() - this.lmbDownAt;
-        if (this.mode === 'playing' && heldMs < 180 && this.lmbDragDist < 7) {
-          this.triggerAttack();
+        if (this.isSceneReady && this.controlsActive && this.mode === 'playing' && this.lmbDragDist < 10) {
+          const rect = dom.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            _pointerNdc.set(
+              ((e.clientX - rect.left) / rect.width) * 2 - 1,
+              -((e.clientY - rect.top) / rect.height) * 2 + 1,
+            );
+            _raycaster.setFromCamera(_pointerNdc, this.camera);
+            const liveEnemyGroups = this.enemies.filter((en) => !en.dead).map((en) => en.group);
+            const hits = liveEnemyGroups.length > 0 ? _raycaster.intersectObjects(liveEnemyGroups, true) : [];
+            if (hits.length > 0) {
+              const clickedEnemy = this.findEnemyByObject(hits[0].object);
+              if (clickedEnemy && !clickedEnemy.dead) {
+                this.setTarget(clickedEnemy.group);
+                this.pushHud(true);
+              }
+            }
+          }
+          if (heldMs < 210 && this.lmbDragDist < 7) {
+            this.triggerAttack();
+          }
         }
         this.lmbDown = false;
       } else if (e.button === 2) {
         const heldMs = performance.now() - this.rmbDownAt;
-        if (this.mode === 'playing' && this.rmbJumpTap && heldMs < 210 && this.rmbDragDist < 10) {
+        if (
+          this.isSceneReady &&
+          this.controlsActive &&
+          this.mode === 'playing' &&
+          this.rmbJumpTap &&
+          heldMs < 210 &&
+          this.rmbDragDist < 10
+        ) {
           this.triggerJump();
         }
         this.rmbDown = false;
       }
-      if (!this.lmbDown && !this.rmbDown && document.pointerLockElement === dom) {
+      if (!this.rmbDown && document.pointerLockElement === dom) {
         document.exitPointerLock?.();
       }
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      if (this.mode !== 'playing') return;
-      if (!this.lmbDown && !this.rmbDown) return;
-      const dx = e.movementX || 0;
-      const dy = e.movementY || 0;
+      if (!this.isSceneReady || !this.controlsActive || this.mode !== 'playing') return;
+      // WoW camera orbit: strictly while Right Mouse Button (button === 2) is held
+      if (!this.rmbDown) return;
+      const dx = document.pointerLockElement === dom ? e.movementX || 0 : e.movementX || e.clientX - this.lastMouseX;
+      const dy = document.pointerLockElement === dom ? e.movementY || 0 : e.movementY || e.clientY - this.lastMouseY;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
       const stepDist = Math.hypot(dx, dy);
-      if (this.lmbDown) this.lmbDragDist += stepDist;
-      if (this.rmbDown) this.rmbDragDist += stepDist;
-      this.camYaw -= dx * 0.0042;
-      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.0036, 0.14, 1.24);
-      if (this.rmbDown) {
-        this.playerYaw = this.camYaw;
-      }
+      this.rmbDragDist += stepDist;
+      this.cameraCtrl.orbitBy(dx * 0.0042, dy * 0.0036);
+      this.playerYaw = this.cameraCtrl.yaw;
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (this.mode !== 'playing') return;
-      this.targetCamDist = THREE.MathUtils.clamp(this.targetCamDist + e.deltaY * 0.01, 6.5, 22);
+      if (!this.isSceneReady || !this.controlsActive || this.mode !== 'playing') return;
+      this.cameraCtrl.zoomBy(e.deltaY);
     };
 
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
 
     const onBlur = () => {
       this.keysDown.clear();
+      this.reactInput = { forward: false, backward: false, left: false, right: false };
       this.lmbDown = false;
       this.rmbDown = false;
       if (document.pointerLockElement === dom) {
@@ -2356,9 +2782,11 @@ export class IronCaptainScene {
       this.renderer.setSize(w, h);
       this.composer?.setSize(w, h);
       this.bloomPass?.resolution.set(Math.floor(w / 2), Math.floor(h / 2));
-      this.renderer.render(this.scene, this.camera);
-      if (this.mode === 'playing') {
-        this.pushHud(true);
+      if (this.isSceneReady) {
+        this.renderer.render(this.scene, this.camera);
+        if (this.mode === 'playing') {
+          this.pushHud(true);
+        }
       }
     };
 
@@ -2439,9 +2867,9 @@ export class IronCaptainScene {
     // Animate harbor searchlight sweep & environment
     if (this.searchSpotLight.visible) {
       this.searchSpotLight.target.position.set(
-        Math.sin(elapsed * 0.42) * 14,
+        Math.sin(elapsed * 0.42) * 24,
         0,
-        -6 + Math.cos(elapsed * 0.31) * 10,
+        -10 + Math.cos(elapsed * 0.31) * 18,
       );
     }
 
@@ -2531,6 +2959,9 @@ export class IronCaptainScene {
         8,
         dt,
       );
+      const hemFlutter = (npcMoving ? 0.14 : 0.03) * Math.sin(elapsed * (npcMoving ? 6.2 : 2.1) + npc.phase);
+      npc.coatHemFront.rotation.x = THREE.MathUtils.damp(npc.coatHemFront.rotation.x, -0.04 + hemFlutter, 10, dt);
+      npc.coatHemBack.rotation.x = THREE.MathUtils.damp(npc.coatHemBack.rotation.x, 0.06 - hemFlutter, 10, dt);
 
       npc.leftLeg.rotation.x = THREE.MathUtils.damp(npc.leftLeg.rotation.x, npcGait.hipSwingL, 10, dt);
       npc.rightLeg.rotation.x = THREE.MathUtils.damp(npc.rightLeg.rotation.x, npcGait.hipSwingR, 10, dt);
@@ -2666,15 +3097,15 @@ export class IronCaptainScene {
 
     this.airships.forEach((ship, i) => {
       ship.update(this.camera);
-      ship.position.x += dt * (i === 0 ? 1.4 : -1.1);
-      if (ship.position.x > 65) ship.position.x = -65;
-      if (ship.position.x < -65) ship.position.x = 65;
+      ship.position.x += dt * (i % 2 === 0 ? 1.4 : -1.1);
+      if (ship.position.x > 95) ship.position.x = -95;
+      if (ship.position.x < -95) ship.position.x = 95;
       ship.position.y += Math.sin(elapsed * 0.9 + i) * 0.008;
     });
 
     // Flickering harbor lights + breathing volumetric rays + drifting floor mist
     this.flickerLights.forEach((pt, idx) => {
-      pt.intensity = 5.8 + Math.sin(elapsed * 7.5 + idx * 1.9) * 0.8 + Math.cos(elapsed * 13 + idx) * 0.4;
+      pt.intensity = 6.2 + Math.sin(elapsed * 7.5 + idx * 1.9) * 0.8 + Math.cos(elapsed * 13 + idx) * 0.4;
     });
     for (let i = 0; i < this.godRays.length; i++) {
       const ray = this.godRays[i];
@@ -2710,7 +3141,7 @@ export class IronCaptainScene {
       this.dustInstanced.instanceMatrix.needsUpdate = true;
     }
 
-    // Update instanced wind-slanted harbor rain streaks
+    // Update instanced wind-slanted harbor rain streaks across expanded dock
     if (this.rainInstanced.visible) {
       const rCount = this.rainInstanced.count;
       _quat.setFromEuler(new THREE.Euler(0.06, 0, -0.14));
@@ -2722,11 +3153,11 @@ export class IronCaptainScene {
         const rz = this.rainDrops[idx + 2] + dt * 0.9;
         if (ry < 0) {
           ry = 17 + (i % 4) * 0.9;
-          rx = this.playerPos.x + ((i * 73) % 40 - 20);
+          rx = this.playerPos.x + ((i * 73) % 72 - 36);
         }
-        this.rainDrops[idx] = rx > 24 ? rx - 48 : rx;
+        this.rainDrops[idx] = rx > 40 ? rx - 80 : rx;
         this.rainDrops[idx + 1] = ry;
-        this.rainDrops[idx + 2] = rz > 24 ? rz - 48 : rz;
+        this.rainDrops[idx + 2] = rz > 40 ? rz - 80 : rz;
         _v1.set(this.rainDrops[idx], ry, this.rainDrops[idx + 2]);
         _mat4.compose(_v1, _quat, _scale);
         this.rainInstanced.setMatrixAt(i, _mat4);
@@ -2830,6 +3261,8 @@ export class IronCaptainScene {
       this.hero.group.position.set(this.playerPos.x, 0, this.playerPos.z);
 
       const titleGait = computeGaitKinematics(0, 0, 0, 0, true, elapsed);
+      this.hero.muzzleFlashMesh.visible = false;
+      this.hero.bladePivot.scale.y = 0.06;
       this.hero.bodyPivot.position.y = 0;
       this.hero.bodyPivot.rotation.x = 0;
       this.hero.bodyPivot.rotation.y = Math.PI - 0.34 + Math.sin(elapsed * 0.45) * 0.06;
@@ -2860,6 +3293,8 @@ export class IronCaptainScene {
       this.hero.rightForearmPivot.rotation.x = titleGait.elbowFlexR;
       this.hero.leftForearmPivot.rotation.y = titleGait.forearmTwistL;
       this.hero.rightForearmPivot.rotation.y = titleGait.forearmTwistR;
+      this.hero.leftNozzlePivot.rotation.x = 0.14 + Math.sin(elapsed * 0.9) * 0.03;
+      this.hero.rightNozzlePivot.rotation.x = 0.14 + Math.sin(elapsed * 0.9 + 0.5) * 0.03;
 
       const titleFingers = computeFingerCurlTargets('idle', elapsed, 0.2);
       this.hero.leftFingersPivot.rotation.x = titleFingers.leftFingersCurl;
@@ -2890,6 +3325,18 @@ export class IronCaptainScene {
       const lookX = isPortrait ? -0.35 : -1.55;
       this.camera.position.set(-1.95 + sway, 2.82 + Math.sin(elapsed * 0.45) * 0.12, camZ);
       this.camera.lookAt(lookX, 2.95, 5.4);
+      this.heroCape?.update({
+        chestPivot: this.hero.chestPivot,
+        bodyYaw: this.hero.bodyPivot.rotation.y,
+        moveSpeedNorm: 0,
+        velY: 0,
+        turnDelta: 0,
+        isFlying: false,
+        isSwimming: false,
+        elapsedSec: elapsed,
+        dt,
+        floorY: 0.06,
+      });
       return;
     }
 
@@ -2912,8 +3359,8 @@ export class IronCaptainScene {
         this.emergencyQuest = createEmergencyQuest(this.currentChapterId, this.emergencyVariant++);
         const emPos =
           this.emergencyVariant % 2 === 1
-            ? new THREE.Vector3(12.2, 0, -2.4)
-            : new THREE.Vector3(-11.5, 0, -10.5);
+            ? new THREE.Vector3(19.0, 0, -5.0)
+            : new THREE.Vector3(-19.0, 0, -14.0);
         const emNode = createEmergencyNode(
           `emergency_${this.emergencyQuest.id}`,
           this.isRu ? this.emergencyQuest.titleRu : this.emergencyQuest.titleEn,
@@ -2942,35 +3389,34 @@ export class IronCaptainScene {
       }
     }
 
-    // Screen trauma decay, FOV kick decay & hitstop freeze
+    // Screen trauma decay, FOV kick decay & non-blocking HitStop time dilation (50-100ms tactical freeze)
     this.trauma = Math.max(0, this.trauma - dt * 1.8);
     this.fovKick = THREE.MathUtils.damp(this.fovKick, 0, 10, dt);
     this.obstacleHitCooldown = Math.max(0, this.obstacleHitCooldown - dt);
     if (this.hitstopTimer > 0) {
-      this.hitstopTimer -= dt;
-      this.updateCamera(dt);
-      return;
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
     }
+    const simDt = dt * computeHitStopTimeScale(this.hitstopTimer);
 
-    // Cooldowns, Combo decay & VFX
-    this.craneCooldown = Math.max(0, this.craneCooldown - dt);
-    this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
-    this.slamCooldown = Math.max(0, this.slamCooldown - dt);
-    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
-    this.dashCooldown = Math.max(0, this.dashCooldown - dt);
-    this.dashInvulnTimer = Math.max(0, this.dashInvulnTimer - dt);
+    // Cooldowns, Combo decay & VFX (scaled by HitStop simDt while input/HUD stay real-time)
+    this.craneCooldown = Math.max(0, this.craneCooldown - simDt);
+    this.grappleCooldown = Math.max(0, this.grappleCooldown - simDt);
+    this.slamCooldown = Math.max(0, this.slamCooldown - simDt);
+    this.attackCooldown = Math.max(0, this.attackCooldown - simDt);
+    this.dashCooldown = Math.max(0, this.dashCooldown - simDt);
+    this.dashInvulnTimer = Math.max(0, this.dashInvulnTimer - simDt);
     if (this.comboTimer > 0) {
-      this.comboTimer -= dt;
+      this.comboTimer -= simDt;
       if (this.comboTimer <= 0) this.comboCount = 0;
     }
-    this.energy = Math.min(this.maxEnergy, this.energy + dt * 12);
+    this.energy = Math.min(this.maxEnergy, this.energy + simDt * 12);
 
     if (this.craneDropAnim > 0) {
-      this.craneDropAnim = Math.max(0, this.craneDropAnim - dt * 1.7);
+      this.craneDropAnim = Math.max(0, this.craneDropAnim - simDt * 1.7);
       const dropY = this.craneDropAnim > 0.6 ? 1.5 : THREE.MathUtils.lerp(6.5, 1.5, this.craneDropAnim / 0.6);
       this.crane.beamGroup.position.y = dropY;
     } else {
-      this.crane.beamGroup.position.y = THREE.MathUtils.damp(this.crane.beamGroup.position.y, 6.5, 6, dt);
+      this.crane.beamGroup.position.y = THREE.MathUtils.damp(this.crane.beamGroup.position.y, 6.5, 6, simDt);
     }
 
     // Pulse Crane ground drop reticle & Player Crane target preview reticle
@@ -2989,7 +3435,7 @@ export class IronCaptainScene {
     }
 
     if (this.craneShockTimer > 0) {
-      this.craneShockTimer -= dt;
+      this.craneShockTimer -= simDt;
       const t = 1 - this.craneShockTimer / 0.42;
       this.craneShockDome.scale.setScalar(1 + t * 4.2);
       (this.craneShockDome.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.82;
@@ -2998,7 +3444,7 @@ export class IronCaptainScene {
     }
 
     if (this.shockwaveTimer > 0) {
-      this.shockwaveTimer -= dt;
+      this.shockwaveTimer -= simDt;
       const t = 1 - this.shockwaveTimer / 0.45;
       this.shockwaveRing.scale.setScalar(1 + t * 5.2);
       (this.shockwaveRing.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.85;
@@ -3007,68 +3453,144 @@ export class IronCaptainScene {
     }
 
     if (this.strikeArcTimer > 0) {
-      this.strikeArcTimer -= dt;
+      this.strikeArcTimer -= simDt;
       const t = Math.max(0, this.strikeArcTimer / 0.18);
       (this.strikeArcMesh.material as THREE.MeshBasicMaterial).opacity = t * 0.88;
       if (this.strikeArcTimer <= 0) this.strikeArcMesh.visible = false;
     }
 
     if (this.finisherWaveTimer > 0) {
-      this.finisherWaveTimer -= dt;
+      this.finisherWaveTimer -= simDt;
       const t = 1 - Math.max(0, this.finisherWaveTimer) / 0.34;
-      this.finisherWaveMesh.position.x += this.finisherWaveDir.x * 13.5 * dt;
-      this.finisherWaveMesh.position.z += this.finisherWaveDir.y * 13.5 * dt;
+      this.finisherWaveMesh.position.x += this.finisherWaveDir.x * 13.5 * simDt;
+      this.finisherWaveMesh.position.z += this.finisherWaveDir.y * 13.5 * simDt;
       this.finisherWaveMesh.scale.setScalar(1 + t * 2.1);
       (this.finisherWaveMesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.82;
       if (this.finisherWaveTimer <= 0) this.finisherWaveMesh.visible = false;
     }
 
     if (this.grappleTimer > 0) {
-      this.grappleTimer -= dt;
+      this.grappleTimer -= simDt;
       if (this.grappleTimer <= 0) this.grappleLine.visible = false;
     }
 
-    // Player Movement (Dash override OR WASD camera-relative + LMB&RMB + Touch)
-    let fwd = 0;
-    let right = 0;
-    if (this.keysDown.has(this.keybindings.moveForward) || (this.lmbDown && this.rmbDown)) fwd += 1;
-    if (this.keysDown.has(this.keybindings.moveBackward)) fwd -= 1;
-    if (this.keysDown.has(this.keybindings.strafeRight)) right += 1;
-    if (this.keysDown.has(this.keybindings.strafeLeft)) right -= 1;
+    // Update Auto-Target ground reticle
+    const lockedEnemy = this.getValidTargetEnemy();
+    if (lockedEnemy) {
+      this.targetLockRing.visible = true;
+      this.targetLockRing.position.set(lockedEnemy.group.position.x, 0.08, lockedEnemy.group.position.z);
+      this.targetLockRing.rotation.y = elapsed * 2.1;
+      const pulse = 1 + Math.sin(elapsed * 6.5) * 0.08;
+      this.targetLockRing.scale.setScalar(pulse);
+    } else {
+      this.targetLockRing.visible = false;
+    }
 
-    if (Math.abs(this.virtualMoveZ) > 0.1) fwd -= this.virtualMoveZ;
-    if (Math.abs(this.virtualMoveX) > 0.1) right += this.virtualMoveX;
+    // Player Movement (Dash override OR camera-relative WASD + React input bridge + LMB&RMB + Touch)
+    const { fwd, right } = this.controlsActive
+      ? resolveMovementAxes({
+          reactInput: this.reactInput,
+          keyForward: this.keysDown.has(this.keybindings.moveForward) || this.keysDown.has('ArrowUp'),
+          keyBackward: this.keysDown.has(this.keybindings.moveBackward) || this.keysDown.has('ArrowDown'),
+          keyLeft: this.keysDown.has(this.keybindings.strafeLeft) || this.keysDown.has('ArrowLeft'),
+          keyRight: this.keysDown.has(this.keybindings.strafeRight) || this.keysDown.has('ArrowRight'),
+          mouseBothRun: this.lmbDown && this.rmbDown,
+          virtualMoveX: this.virtualMoveX,
+          virtualMoveZ: this.virtualMoveZ,
+        })
+      : { fwd: 0, right: 0 };
 
-    if (this.hitFlinchTimer > 0) this.hitFlinchTimer = Math.max(0, this.hitFlinchTimer - dt);
-    if (this.craneGestureTimer > 0) this.craneGestureTimer = Math.max(0, this.craneGestureTimer - dt);
-    if (this.interactGestureTimer > 0) this.interactGestureTimer = Math.max(0, this.interactGestureTimer - dt);
+    // Animate bobbing harbor buoys gently on waves (zero GC allocations)
+    if (this.buoyInstanced && this.buoyBasePos.length > 0) {
+      for (let bi = 0; bi < this.buoyBasePos.length; bi++) {
+        const bp = this.buoyBasePos[bi];
+        const wave = Math.sin(elapsed * 1.9 + bp.phase);
+        const tilt = Math.cos(elapsed * 1.4 + bp.phase) * 0.14;
+        _v1.set(bp.x, -0.58 + wave * 0.12, bp.z);
+        _quat.setFromEuler(this.hero.group.rotation.set(tilt, bp.phase, tilt * 0.7));
+        _scale.setScalar(1);
+        _mat4.compose(_v1, _quat, _scale);
+        this.buoyInstanced.setMatrixAt(bi, _mat4);
+      }
+      this.hero.group.rotation.set(0, 0, 0);
+      this.buoyInstanced.instanceMatrix.needsUpdate = true;
+    }
 
-    const moveVec = computeCameraMovementVector(this.camYaw, fwd, right);
-    const isMoving = moveVec.speedScale > 0;
+    if (this.hitFlinchTimer > 0) this.hitFlinchTimer = Math.max(0, this.hitFlinchTimer - simDt);
+    if (this.craneGestureTimer > 0) this.craneGestureTimer = Math.max(0, this.craneGestureTimer - simDt);
+    if (this.interactGestureTimer > 0) this.interactGestureTimer = Math.max(0, this.interactGestureTimer - simDt);
+    if (this.fencingStanceTimer > 0) this.fencingStanceTimer = Math.max(0, this.fencingStanceTimer - simDt);
+    if (this.shootRecoilTimer > 0) this.shootRecoilTimer = Math.max(0, this.shootRecoilTimer - simDt);
+    if (this.muzzleFlashTimer > 0) this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - simDt);
+    if (this.swimSplashTimer > 0) this.swimSplashTimer = Math.max(0, this.swimSplashTimer - simDt);
+    if (this.flightSparkTimer > 0) this.flightSparkTimer = Math.max(0, this.flightSparkTimer - simDt);
+
+    // Derive XZ movement vector directly from CameraController forward & right projections (y = 0)
+    this.cameraCtrl.getForwardDirectionXZ(_camFwdXZ);
+    this.cameraCtrl.getRightDirectionXZ(_camRightXZ);
+    const effectiveFwd = fwd < 0 ? fwd * 0.62 : fwd;
+    _moveDirXZ
+      .set(0, 0, 0)
+      .addScaledVector(_camFwdXZ, effectiveFwd)
+      .addScaledVector(_camRightXZ, right);
+    const moveLen = _moveDirXZ.length();
+    const isMoving = moveLen > 1e-4;
+    if (isMoving) {
+      _moveDirXZ.divideScalar(moveLen);
+    }
+    const moveSpeedScale = !isMoving ? 0 : fwd < 0 && Math.abs(right) < 0.05 ? 0.62 : 1.0;
+
     this.sprintRamp = isMoving
-      ? Math.min(1, this.sprintRamp + dt * 1.15)
-      : Math.max(0, this.sprintRamp - dt * 3.2);
+      ? Math.min(1, this.sprintRamp + simDt * 1.15)
+      : Math.max(0, this.sprintRamp - simDt * 3.2);
     const sprintMult = 1 + this.sprintRamp * 0.18;
-    const baseMoveSpeed = 8.4 * this.relicBonuses.moveSpeedMult * sprintMult;
-    const targetSpeedNorm = this.dashTimer > 0 ? 1.3 : isMoving ? moveVec.speedScale * (0.55 + this.sprintRamp * 0.65) : 0;
-    this.moveSpeedNorm = THREE.MathUtils.damp(this.moveSpeedNorm, targetSpeedNorm, 12, dt);
+    const baseMoveSpeed = (this.isSwimming ? 5.8 : this.isFlying ? 11.0 : 8.4) * this.relicBonuses.moveSpeedMult * sprintMult;
+    const targetSpeedNorm = this.dashTimer > 0 ? 1.3 : isMoving ? moveSpeedScale * (0.55 + this.sprintRamp * 0.65) : 0;
+    this.moveSpeedNorm = THREE.MathUtils.damp(this.moveSpeedNorm, targetSpeedNorm, 12, simDt);
 
     if (this.dashTimer > 0) {
-      this.dashTimer -= dt;
+      this.dashTimer -= simDt;
       const dashSpeed = 24.5 * this.relicBonuses.moveSpeedMult;
-      this.movePlayerWithCollisions(this.dashDir.x * dashSpeed * dt, this.dashDir.y * dashSpeed * dt);
+      this.movePlayerWithCollisions(this.dashDir.x * dashSpeed * simDt, this.dashDir.y * dashSpeed * simDt);
     } else if (isMoving) {
-      const stepX = moveVec.x * baseMoveSpeed * moveVec.speedScale * dt;
-      const stepZ = moveVec.z * baseMoveSpeed * moveVec.speedScale * dt;
+      const stepX = _moveDirXZ.x * baseMoveSpeed * moveSpeedScale * simDt;
+      const stepZ = _moveDirXZ.z * baseMoveSpeed * moveSpeedScale * simDt;
       this.movePlayerWithCollisions(stepX, stepZ);
       this.walkPhase += Math.hypot(stepX, stepZ) * 2.05;
+    }
 
+    // Quaternion.slerp body rotation: target-lock during combat swings overrides WASD turn; RMB locks strafe facing to camera
+    const isCombatLocking = Boolean(lockedEnemy) && (this.attackCooldown > 0 || this.shootRecoilTimer > 0);
+    if (isCombatLocking && lockedEnemy) {
+      const targetYaw = computeFacingYawToTarget(
+        this.playerPos.x,
+        this.playerPos.z,
+        lockedEnemy.group.position.x,
+        lockedEnemy.group.position.z,
+        this.playerYaw,
+      );
+      _slerpCurQuat.setFromAxisAngle(_upAxis, this.playerYaw);
+      _slerpTargetQuat.setFromAxisAngle(_upAxis, targetYaw);
+      _slerpCurQuat.slerp(_slerpTargetQuat, Math.min(1, dt * 22));
+      this.playerYaw = Math.atan2(
+        2 * _slerpCurQuat.y * _slerpCurQuat.w,
+        1 - 2 * _slerpCurQuat.y * _slerpCurQuat.y,
+      );
+    } else if (this.dashTimer <= 0 && isMoving) {
+      let desiredYaw: number | null = null;
       if (this.rmbDown) {
-        this.playerYaw = this.camYaw;
-      } else if (fwd >= 0) {
-        const targetYaw = Math.atan2(-moveVec.x, -moveVec.z);
-        const diff = Math.atan2(Math.sin(targetYaw - this.playerYaw), Math.cos(targetYaw - this.playerYaw));
-        this.playerYaw += diff * Math.min(1, dt * 10);
+        desiredYaw = this.cameraCtrl.yaw;
+      } else if (fwd >= 0 || Math.abs(right) > 0.1) {
+        desiredYaw = Math.atan2(-_moveDirXZ.x, -_moveDirXZ.z);
+      }
+      if (desiredYaw !== null) {
+        _slerpCurQuat.setFromAxisAngle(_upAxis, this.playerYaw);
+        _slerpTargetQuat.setFromAxisAngle(_upAxis, desiredYaw);
+        _slerpCurQuat.slerp(_slerpTargetQuat, Math.min(1, simDt * (this.rmbDown ? 18 : 11)));
+        this.playerYaw = Math.atan2(
+          2 * _slerpCurQuat.y * _slerpCurQuat.w,
+          1 - 2 * _slerpCurQuat.y * _slerpCurQuat.y,
+        );
       }
     }
 
@@ -3077,17 +3599,44 @@ export class IronCaptainScene {
       Math.cos(this.playerYaw - this.prevPlayerYaw),
     );
     this.prevPlayerYaw = this.playerYaw;
-    this.smoothTurnDelta = THREE.MathUtils.damp(this.smoothTurnDelta, rawYawDelta / Math.max(0.01, dt), 10, dt);
+    this.smoothTurnDelta = THREE.MathUtils.damp(this.smoothTurnDelta, rawYawDelta / Math.max(0.01, simDt), 10, simDt);
+
+    // Harbor Water Buoyancy & Swimming state transition across expanded 92x92 pier
+    const inWaterPerimeter = Math.abs(this.playerPos.x) > 45.2 || Math.abs(this.playerPos.z) > 45.2;
+    if (inWaterPerimeter && this.playerPos.y <= 0.2) {
+      this.isSwimming = true;
+      this.isFlying = false;
+      this.onGround = false;
+      this.playerVelY = 0;
+      this.playerPos.y = -0.68;
+      if (!this.wasSwimming) {
+        soundEngine.playWaterSplash();
+        this.spawnSparks(this.playerPos.x, -0.5, this.playerPos.z, 12, 0x7dd3fc);
+      } else if (isMoving && this.swimSplashTimer <= 0) {
+        this.swimSplashTimer = 0.28;
+        this.spawnSparks(this.playerPos.x, -0.58, this.playerPos.z, 4, 0x7dd3fc);
+      }
+    } else if (!inWaterPerimeter && this.isSwimming) {
+      this.isSwimming = false;
+      this.playerPos.y = 0;
+      this.playerVelY = 0;
+      this.onGround = true;
+      this.landingCompression = 0.38;
+      soundEngine.playHeavyLand();
+    }
+    this.wasSwimming = this.isSwimming;
 
     // Jump with Coyote time & Input buffering
     if (this.onGround) {
       this.coyoteTimer = 0.1;
+      this.isFlying = false;
     } else {
-      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - simDt);
     }
     this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
 
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+    if (this.jumpBufferTimer > 0 && (this.coyoteTimer > 0 || this.isSwimming)) {
+      this.isSwimming = false;
       this.playerVelY = 10.6;
       this.onGround = false;
       this.coyoteTimer = 0;
@@ -3096,18 +3645,36 @@ export class IronCaptainScene {
       this.squashX = 0.84;
       this.squashY = 1.2;
       this.trauma = Math.min(1, this.trauma + 0.12);
-      this.spawnSparks(this.playerPos.x, 0.1, this.playerPos.z, 6, 0xd4a448);
+      this.spawnSparks(this.playerPos.x, Math.max(0.1, this.playerPos.y + 0.2), this.playerPos.z, 6, 0xd4a448);
       soundEngine.playJump();
     }
 
-    // Gravity & heavy iron landing feedback
-    if (!this.onGround) {
-      this.playerVelY -= 26 * dt;
-      this.playerPos.y += this.playerVelY * dt;
-      if (this.playerPos.y <= 0) {
+    // Hydrogen Backpack Thruster Flight (hold Jump while airborne with energy) + Gravity & Heavy Landing
+    if (!this.onGround && !this.isSwimming) {
+      const jumpHeld = this.keysDown.has(this.keybindings.jump);
+      if (jumpHeld && this.energy > 4 && this.playerVelY < 3.6) {
+        this.isFlying = true;
+        this.energy = Math.max(0, this.energy - simDt * 22);
+        this.playerVelY = Math.min(4.2, this.playerVelY + 34 * simDt);
+        if (this.flightSparkTimer <= 0) {
+          this.flightSparkTimer = 0.075;
+          this.spawnSparks(this.playerPos.x, this.playerPos.y + 0.75, this.playerPos.z, 3, 0x38bdf8);
+        }
+      } else {
+        this.isFlying = false;
+      }
+
+      this.playerVelY -= 26 * simDt;
+      this.playerPos.y += this.playerVelY * simDt;
+      if (this.playerPos.y > 7.5) {
+        this.playerPos.y = 7.5;
+        this.playerVelY = Math.min(this.playerVelY, 0);
+      }
+      if (!inWaterPerimeter && this.playerPos.y <= 0) {
         this.playerPos.y = 0;
         this.playerVelY = 0;
         this.onGround = true;
+        this.isFlying = false;
         this.landingCompression = 1.0;
         this.squashX = 1.24;
         this.squashY = 0.76;
@@ -3117,10 +3684,28 @@ export class IronCaptainScene {
       }
     }
 
-    // Full-Body Biomechanics, Landing Shock Absorption, Ankle Pitch, Spine/Pelvis Counter-Rotation, Banking, FaceRig & Finger Articulation
-    this.squashX = THREE.MathUtils.damp(this.squashX, 1, 14, dt);
-    this.squashY = THREE.MathUtils.damp(this.squashY, 1, 14, dt);
-    this.landingCompression = THREE.MathUtils.damp(this.landingCompression, 0, 8.5, dt);
+    // Full-Body Biomechanics, Landing Shock Absorption, Flight/Swim/Fence/Shoot Stances, FaceRig & Finger Articulation
+    this.squashX = THREE.MathUtils.damp(this.squashX, 1, 14, simDt);
+    this.squashY = THREE.MathUtils.damp(this.squashY, 1, 14, simDt);
+    this.landingCompression = THREE.MathUtils.damp(this.landingCompression, 0, 8.5, simDt);
+
+    const isAttacking = this.attackCooldown > 0.14;
+    const isDashing = this.dashTimer > 0;
+    let stance: LocomotionStance = 'ground';
+    let actionPhase = 0;
+    if (this.isSwimming) {
+      stance = 'swim';
+    } else if (this.isFlying) {
+      stance = 'flight';
+    } else if (!this.onGround) {
+      stance = 'air';
+    } else if (this.shootRecoilTimer > 0.04) {
+      stance = 'shoot';
+      actionPhase = this.shootRecoilTimer / 0.24;
+    } else if (isAttacking || this.fencingStanceTimer > 0) {
+      stance = 'fence';
+      actionPhase = isAttacking ? 1 - (this.attackCooldown - 0.14) / 0.2 : 0.15;
+    }
 
     const gait = computeGaitKinematics(
       this.moveSpeedNorm,
@@ -3130,36 +3715,63 @@ export class IronCaptainScene {
       this.onGround,
       elapsed,
       this.landingCompression,
+      stance,
+      actionPhase,
     );
 
     this.hero.group.position.set(this.playerPos.x, 0, this.playerPos.z);
     this.hero.bodyPivot.position.y = this.playerPos.y;
     this.hero.bodyPivot.rotation.y = this.playerYaw;
-    this.hero.bodyPivot.rotation.x = 0;
+    this.hero.bodyPivot.rotation.x = THREE.MathUtils.damp(this.hero.bodyPivot.rotation.x, gait.bodyPitch, 12, dt);
     this.hero.bodyPivot.scale.set(this.squashX, this.squashY, this.squashX);
-    this.hero.shadowDisc.scale.setScalar(Math.max(0.45, 1 - this.playerPos.y * 0.14));
+    this.hero.shadowDisc.scale.setScalar(this.isSwimming ? 0.01 : Math.max(0.45, 1 - Math.max(0, this.playerPos.y) * 0.14));
 
     this.hero.pelvisPivot.position.y = 0.86 + gait.pelvisBob;
     this.hero.pelvisPivot.position.x = THREE.MathUtils.damp(this.hero.pelvisPivot.position.x, gait.pelvisSwayX, 14, dt);
     this.hero.pelvisPivot.rotation.z = THREE.MathUtils.damp(this.hero.pelvisPivot.rotation.z, gait.pelvisRoll, 14, dt);
     this.hero.pelvisPivot.rotation.y = THREE.MathUtils.damp(this.hero.pelvisPivot.rotation.y, gait.pelvisYaw, 14, dt);
 
-    const isAttacking = this.attackCooldown > 0.14;
-    const isDashing = this.dashTimer > 0;
-    const targetSpinePitch = isDashing ? -0.32 : isAttacking ? -0.18 : gait.spinePitch;
+    const targetSpinePitch = isDashing ? -0.32 : isAttacking ? -0.2 : gait.spinePitch;
     this.hero.spinePivot.rotation.x = THREE.MathUtils.damp(this.hero.spinePivot.rotation.x, targetSpinePitch, 14, dt);
     this.hero.spinePivot.rotation.y = THREE.MathUtils.damp(this.hero.spinePivot.rotation.y, gait.spineTwist, 14, dt);
     this.hero.spinePivot.rotation.z = THREE.MathUtils.damp(this.hero.spinePivot.rotation.z, gait.bankRoll, 12, dt);
 
-    const targetChestTwist = isAttacking ? (this.comboStep === 2 ? 0.34 : -0.36) : gait.chestCounterTwist;
+    const targetChestTwist = isAttacking ? (this.comboStep === 2 ? 0.38 : -0.4) : gait.chestCounterTwist;
     this.hero.chestPivot.rotation.y = THREE.MathUtils.damp(this.hero.chestPivot.rotation.y, targetChestTwist, 14, dt);
 
     const thrustMat = this.hero.thrusterGlow.material as THREE.MeshBasicMaterial;
-    this.hero.thrusterGlow.scale.setScalar(isDashing ? 1.55 : isMoving ? 1.0 + this.sprintRamp * 0.35 : 0.65);
-    thrustMat.opacity = isDashing ? 0.65 : isMoving ? 0.36 + this.sprintRamp * 0.18 : 0.18;
-    thrustMat.color.setHex(this.energy >= 80 ? 0x65a30d : 0xd95d16);
+    this.hero.thrusterGlow.scale.setScalar(
+      this.isFlying ? 1.85 : isDashing ? 1.55 : isMoving ? 1.0 + this.sprintRamp * 0.35 : 0.65,
+    );
+    thrustMat.opacity = this.isFlying ? 0.82 : isDashing ? 0.65 : isMoving ? 0.36 + this.sprintRamp * 0.18 : 0.18;
+    thrustMat.color.setHex(this.isFlying ? 0x38bdf8 : this.energy >= 80 ? 0x65a30d : 0xd95d16);
     (this.hero.beaconLight.material as THREE.MeshStandardMaterial).emissiveIntensity =
       0.32 + Math.sin(elapsed * 5.2) * 0.22;
+
+    // Gimballed Hydrogen Thruster Nozzle Vectoring
+    const nozzlePitch = this.isFlying ? 0.18 : isDashing ? 1.05 : isMoving ? 0.42 + this.sprintRamp * 0.45 : 0.14;
+    const nozzleTurn = THREE.MathUtils.clamp(this.smoothTurnDelta * 0.06, -0.28, 0.28);
+    this.hero.leftNozzlePivot.rotation.x = THREE.MathUtils.damp(
+      this.hero.leftNozzlePivot.rotation.x,
+      nozzlePitch - nozzleTurn * 0.4,
+      14,
+      dt,
+    );
+    this.hero.rightNozzlePivot.rotation.x = THREE.MathUtils.damp(
+      this.hero.rightNozzlePivot.rotation.x,
+      nozzlePitch + nozzleTurn * 0.4,
+      14,
+      dt,
+    );
+    this.hero.leftNozzlePivot.rotation.z = THREE.MathUtils.damp(this.hero.leftNozzlePivot.rotation.z, -nozzleTurn * 0.5, 14, dt);
+    this.hero.rightNozzlePivot.rotation.z = THREE.MathUtils.damp(this.hero.rightNozzlePivot.rotation.z, -nozzleTurn * 0.5, 14, dt);
+
+    // Retractable Electro-Steel Cutlass Blade & Gauntlet Muzzle Flash
+    this.hero.muzzleFlashMesh.visible = this.muzzleFlashTimer > 0;
+    const showBlade = !this.isSwimming && !this.isFlying && (isAttacking || this.fencingStanceTimer > 0);
+    const nextBladeScale = THREE.MathUtils.damp(this.hero.bladePivot.scale.y, showBlade ? 1.0 : 0.06, 18, dt);
+    this.hero.bladePivot.scale.set(1, nextBladeScale, 1);
+    this.hero.bladeEdgeMat.emissiveIntensity = isAttacking ? 1.65 : showBlade ? 0.85 : 0.18;
 
     // Live counterweight balance oscillator for engineering Crane & Hoist calibration
     this.rigOscPhase += dt * (this.currentChapterId === 'prolog' ? 2.1 : 2.6);
@@ -3167,7 +3779,7 @@ export class IronCaptainScene {
 
     // Orbit Field Assist Drone (#5) on Artem's left flank + articulated optic eye, shutter & pincers
     const droneTargetX = this.playerPos.x - Math.cos(this.playerYaw) * 1.45 + Math.sin(elapsed * 1.4) * 0.24;
-    const droneTargetY = this.playerPos.y + 1.85 + Math.sin(elapsed * 2.8) * 0.14;
+    const droneTargetY = Math.max(0.95, this.playerPos.y + 1.85) + Math.sin(elapsed * 2.8) * 0.14;
     const droneTargetZ = this.playerPos.z + Math.sin(this.playerYaw) * 1.45 + Math.cos(elapsed * 1.4) * 0.24;
     this.assistDrone.group.position.x = THREE.MathUtils.damp(this.assistDrone.group.position.x, droneTargetX, 6, dt);
     this.assistDrone.group.position.y = THREE.MathUtils.damp(this.assistDrone.group.position.y, droneTargetY, 6, dt);
@@ -3226,14 +3838,22 @@ export class IronCaptainScene {
       nearestEnemyDist < 12 ? nearestEnemyYawOff * 0.45 : THREE.MathUtils.clamp(-right * 0.18, -0.24, 0.24);
     this.hero.headPivot.rotation.y = THREE.MathUtils.damp(this.hero.headPivot.rotation.y, targetHeadYaw, 10, dt);
     this.hero.headPivot.rotation.x = THREE.MathUtils.damp(this.hero.headPivot.rotation.x, gait.headStabilizePitch, 10, dt);
+    this.hero.headPivot.rotation.z = THREE.MathUtils.damp(this.hero.headPivot.rotation.z, gait.headCounterRoll, 12, dt);
 
-    // Arms, Clavicle Shrug, Adduction, Forearm Pronation, Wrists & Staggered Fingers/Thumbs
+    // Pauldrons, Arms, Clavicle Shrug, Adduction, Forearm Pronation, Wrists & Staggered Fingers/Thumbs
+    this.hero.leftPauldronPivot.rotation.x = THREE.MathUtils.damp(this.hero.leftPauldronPivot.rotation.x, gait.armSwingL * 0.28, 12, dt);
+    this.hero.rightPauldronPivot.rotation.x = THREE.MathUtils.damp(
+      this.hero.rightPauldronPivot.rotation.x,
+      isAttacking ? -0.35 : gait.armSwingR * 0.28,
+      14,
+      dt,
+    );
     this.hero.leftArm.position.y = THREE.MathUtils.damp(this.hero.leftArm.position.y, 0.34 + gait.shoulderShrugL, 14, dt);
     this.hero.rightArm.position.y = THREE.MathUtils.damp(this.hero.rightArm.position.y, 0.34 + gait.shoulderShrugR, 14, dt);
     this.hero.leftArm.rotation.z = THREE.MathUtils.damp(this.hero.leftArm.rotation.z, gait.armAdductL, 14, dt);
     this.hero.rightArm.rotation.z = THREE.MathUtils.damp(
       this.hero.rightArm.rotation.z,
-      isAttacking ? 0.18 : gait.armAdductR,
+      isAttacking ? (this.comboStep === 2 ? -0.28 : 0.24) : gait.armAdductR,
       14,
       dt,
     );
@@ -3261,27 +3881,30 @@ export class IronCaptainScene {
         dt,
       );
     } else {
-      this.hero.rightForearmPivot.rotation.x = THREE.MathUtils.damp(this.hero.rightForearmPivot.rotation.x, -0.58, 18, dt);
-      this.hero.rightForearmPivot.rotation.y = THREE.MathUtils.damp(
-        this.hero.rightForearmPivot.rotation.y,
-        this.comboStep === 2 ? -0.45 : 0.35,
-        18,
-        dt,
-      );
+      const slashForeX = this.comboStep === 3 ? -0.25 : -0.58;
+      const slashForeY = this.comboStep === 2 ? -0.62 : this.comboStep === 3 ? 0.12 : 0.48;
+      this.hero.rightForearmPivot.rotation.x = THREE.MathUtils.damp(this.hero.rightForearmPivot.rotation.x, slashForeX, 18, dt);
+      this.hero.rightForearmPivot.rotation.y = THREE.MathUtils.damp(this.hero.rightForearmPivot.rotation.y, slashForeY, 18, dt);
     }
 
-    const heroAction = isAttacking
-      ? 'attack'
-      : this.craneGestureTimer > 0
-        ? 'crane'
-        : this.interactGestureTimer > 0
-          ? 'interact'
-          : isMoving
-            ? 'move'
-            : 'idle';
+    const heroAction = this.isSwimming
+      ? 'swim'
+      : this.isFlying
+        ? 'flight'
+        : this.shootRecoilTimer > 0.08
+          ? 'shoot'
+          : isAttacking || this.fencingStanceTimer > 0
+            ? 'fence'
+            : this.craneGestureTimer > 0
+              ? 'crane'
+              : this.interactGestureTimer > 0
+                ? 'interact'
+                : isMoving
+                  ? 'move'
+                  : 'idle';
     const fingerTargets = computeFingerCurlTargets(heroAction, elapsed, 0);
     this.hero.leftWristPivot.rotation.x = THREE.MathUtils.damp(this.hero.leftWristPivot.rotation.x, isMoving ? 0.08 : 0.02, 12, dt);
-    this.hero.rightWristPivot.rotation.x = THREE.MathUtils.damp(this.hero.rightWristPivot.rotation.x, isAttacking ? -0.18 : 0.04, 14, dt);
+    this.hero.rightWristPivot.rotation.x = THREE.MathUtils.damp(this.hero.rightWristPivot.rotation.x, isAttacking ? -0.24 : 0.04, 14, dt);
     this.hero.leftFingersPivot.rotation.x = THREE.MathUtils.damp(this.hero.leftFingersPivot.rotation.x, fingerTargets.leftFingersCurl, 16, dt);
     this.hero.leftIndexPivot.rotation.x = THREE.MathUtils.damp(this.hero.leftIndexPivot.rotation.x, fingerTargets.leftIndexCurl, 16, dt);
     this.hero.leftFingerTipPivot.rotation.x = THREE.MathUtils.damp(this.hero.leftFingerTipPivot.rotation.x, fingerTargets.leftTipCurl, 16, dt);
@@ -3322,11 +3945,24 @@ export class IronCaptainScene {
       }
     }
 
-    this.updatePickups(dt, elapsed);
-    this.updateArenaObstacles(dt, elapsed);
-    this.updateEnemies(dt, elapsed);
-    this.updateProjectiles(dt);
-    this.updateFloatingTexts(dt);
+    this.heroCape?.update({
+      chestPivot: this.hero.chestPivot,
+      bodyYaw: this.playerYaw,
+      moveSpeedNorm: this.moveSpeedNorm,
+      velY: this.playerVelY,
+      turnDelta: this.smoothTurnDelta,
+      isFlying: this.isFlying,
+      isSwimming: this.isSwimming,
+      elapsedSec: elapsed,
+      dt: simDt,
+      floorY: this.isSwimming ? -0.58 : 0.06,
+    });
+
+    this.updatePickups(simDt, elapsed);
+    this.updateArenaObstacles(simDt, elapsed);
+    this.updateEnemies(simDt, elapsed);
+    this.updateProjectiles(simDt);
+    this.updateFloatingTexts(simDt);
     this.updateCamera(dt);
     this.pushHud(false);
   }
@@ -3442,8 +4078,8 @@ export class IronCaptainScene {
   }
 
   private movePlayerWithCollisions(dx: number, dz: number): void {
-    const nextX = THREE.MathUtils.clamp(this.playerPos.x + dx, -26.5, 26.5);
-    const nextZ = THREE.MathUtils.clamp(this.playerPos.z + dz, -26.5, 26.5);
+    const nextX = THREE.MathUtils.clamp(this.playerPos.x + dx, -62.0, 62.0);
+    const nextZ = THREE.MathUtils.clamp(this.playerPos.z + dz, -62.0, 62.0);
     let blockedX = false;
     let blockedZ = false;
     const r = 0.65;
@@ -3536,6 +4172,13 @@ export class IronCaptainScene {
       if (dist <= 45) {
         if (enemy.archetype === 'skimmer') {
           enemy.bodyGroup.position.y = Math.sin(elapsed * 5 + enemy.id) * 0.08;
+          const bank = Math.sin(enemy.orbitAngle) * 0.36;
+          if (enemy.aileronLeft) {
+            enemy.aileronLeft.rotation.z = THREE.MathUtils.damp(enemy.aileronLeft.rotation.z, bank, 10, dt);
+          }
+          if (enemy.aileronRight) {
+            enemy.aileronRight.rotation.z = THREE.MathUtils.damp(enemy.aileronRight.rotation.z, -bank, 10, dt);
+          }
         } else {
           const swing = isAdvancing ? Math.sin(enemy.walkPhase) * 0.44 : 0;
           enemy.bodyGroup.position.y = isAdvancing ? Math.abs(Math.sin(enemy.walkPhase)) * 0.045 : Math.sin(elapsed * 2.2 + enemy.id) * 0.02;
@@ -3617,10 +4260,14 @@ export class IronCaptainScene {
               : Math.sin(elapsed * 3.5 + enemy.id) * 0.08;
           enemy.weaponPivot.rotation.x = THREE.MathUtils.damp(enemy.weaponPivot.rotation.x, targetRot, 12, dt);
         }
+        if (enemy.weaponForearmPivot) {
+          const foreTarget = enemy.windupActive ? -0.45 : enemy.attackCooldown > 1.65 ? 0.52 : -0.1;
+          enemy.weaponForearmPivot.rotation.x = THREE.MathUtils.damp(enemy.weaponForearmPivot.rotation.x, foreTarget, 14, dt);
+        }
       }
 
-      enemy.group.position.x = THREE.MathUtils.clamp(enemy.group.position.x, -25, 25);
-      enemy.group.position.z = THREE.MathUtils.clamp(enemy.group.position.z, -25, 25);
+      enemy.group.position.x = THREE.MathUtils.clamp(enemy.group.position.x, -43, 43);
+      enemy.group.position.z = THREE.MathUtils.clamp(enemy.group.position.z, -43, 43);
 
       // Attack Telegraph & Crowd Token Pool (max 2 concurrent attackers)
       enemy.attackCooldown -= dt;
@@ -3664,7 +4311,10 @@ export class IronCaptainScene {
     let slot = this.boltPool.find((b) => !b.active);
     if (!slot) slot = this.boltPool[0];
     slot.active = true;
+    slot.fromPlayer = false;
     slot.mesh.visible = true;
+    slot.mesh.scale.setScalar(1);
+    (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(0xf59e0b);
     slot.pos.set(origin.x, 1.5, origin.z);
     slot.vel.copy(dir).multiplyScalar(11.5);
     slot.life = 2.2;
@@ -3677,10 +4327,47 @@ export class IronCaptainScene {
       if (!p.active) continue;
       p.life -= dt;
       p.pos.addScaledVector(p.vel, dt);
-      if (p.pos.distanceTo(this.playerPos) < 1.1 && this.playerPos.y < 1.6) {
+
+      if (p.fromPlayer) {
+        let hitTarget = false;
+        for (const enemy of this.enemies) {
+          if (enemy.dead) continue;
+          const dx = p.pos.x - enemy.group.position.x;
+          const dz = p.pos.z - enemy.group.position.z;
+          if (dx * dx + dz * dz < 1.65) {
+            const boltHex = (p.mesh.material as THREE.MeshBasicMaterial).color.getHex();
+            const dmgStr =
+              this.activeAmmo === 'grape'
+                ? '#ef4444'
+                : this.activeAmmo === 'chain'
+                  ? '#a3e635'
+                  : this.activeAmmo === 'beacon'
+                    ? '#38bdf8'
+                    : '#ff8c38';
+            this.comboCount++;
+            this.comboTimer = 4.2;
+            this.energy = Math.min(this.maxEnergy, this.energy + 4);
+            this.damageEnemy(enemy, p.damage, dmgStr, false);
+            this.spawnSparks(p.pos.x, p.pos.y, p.pos.z, 6, boltHex);
+            p.life = 0;
+            hitTarget = true;
+            break;
+          }
+        }
+        if (!hitTarget) {
+          for (const ob of this.obstacles) {
+            if (Math.abs(p.pos.x - ob.x) < ob.rx && Math.abs(p.pos.z - ob.z) < ob.rz) {
+              this.spawnSparks(p.pos.x, p.pos.y, p.pos.z, 4, 0xf2cb77);
+              p.life = 0;
+              break;
+            }
+          }
+        }
+      } else if (p.pos.distanceTo(this.playerPos) < 1.1 && this.playerPos.y < 1.6) {
         this.damagePlayer(p.damage);
         p.life = 0;
       }
+
       if (p.life <= 0) {
         p.active = false;
         p.mesh.visible = false;
@@ -3756,35 +4443,17 @@ export class IronCaptainScene {
   }
 
   private updateCamera(dt: number): void {
-    this.camDist = THREE.MathUtils.damp(this.camDist, this.targetCamDist, 10, dt);
-
-    const targetFov = 54 + this.fovKick;
-    if (Math.abs(this.camera.fov - targetFov) > 0.02) {
-      this.camera.fov = targetFov;
-      this.camera.updateProjectionMatrix();
-    }
-
-    const targetX = this.playerPos.x;
-    const targetY = this.playerPos.y + 1.55;
-    const targetZ = this.playerPos.z;
-    this.camLookPos.x = THREE.MathUtils.damp(this.camLookPos.x, targetX, 14, dt);
-    this.camLookPos.y = THREE.MathUtils.damp(this.camLookPos.y, targetY, 14, dt);
-    this.camLookPos.z = THREE.MathUtils.damp(this.camLookPos.z, targetZ, 14, dt);
-
-    const horiz = Math.cos(this.camPitch) * this.camDist;
-    const vert = Math.sin(this.camPitch) * this.camDist;
-    const shake = this.trauma * this.trauma * 0.45;
-    const sx = (Math.random() - 0.5) * shake;
-    const sy = (Math.random() - 0.5) * shake;
-
-    this.camera.position.set(
-      this.camLookPos.x + Math.sin(this.camYaw) * horiz + sx,
-      this.camLookPos.y + vert + sy,
-      this.camLookPos.z + Math.cos(this.camYaw) * horiz,
+    const shake = computeCameraShakeOffsets(this.trauma, this.elapsedSec);
+    this.cameraCtrl.updateOrbit(
+      this.camera,
+      this.playerPos.x,
+      this.playerPos.y + 1.55,
+      this.playerPos.z,
+      shake,
+      this.trauma,
+      this.fovKick,
+      dt,
     );
-    this.camera.lookAt(this.camLookPos);
-    this.camera.updateMatrixWorld(true);
-    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
   }
 
   private pushHud(force: boolean): void {
@@ -3838,9 +4507,9 @@ export class IronCaptainScene {
     }
 
     const minimapDots: NonNullable<HudSnapshot['minimapDots']> = [];
-    const radarRange = 26;
-    const cosY = Math.cos(-this.camYaw);
-    const sinY = Math.sin(-this.camYaw);
+    const radarRange = 42;
+    const cosY = Math.cos(-this.cameraCtrl.yaw);
+    const sinY = Math.sin(-this.cameraCtrl.yaw);
     const projectRadar = (wx: number, wz: number) => {
       const rx = wx - this.playerPos.x;
       const rz = wz - this.playerPos.z;
@@ -3861,7 +4530,8 @@ export class IronCaptainScene {
       enemiesRemaining++;
       const rp = projectRadar(e.group.position.x, e.group.position.z);
       minimapDots.push({ id: `e_${e.id}`, dx: rp.dx, dz: rp.dz, kind: 'enemy' });
-      if (e.hp < e.maxHp || e.windupActive || e.shieldBroken) {
+      const isTargeted = this.currentTarget === e.group;
+      if (isTargeted || e.hp < e.maxHp || e.windupActive || e.shieldBroken) {
         _proj.set(e.group.position.x, 2.35, e.group.position.z).project(this.camera);
         if (_proj.z >= -1 && _proj.z <= 1) {
           const sx = (_proj.x * 0.5 + 0.5) * w;
@@ -3874,6 +4544,7 @@ export class IronCaptainScene {
               hpPct: Math.max(0, Math.min(100, (e.hp / e.maxHp) * 100)),
               windup: e.windupActive,
               shieldBroken: Boolean(e.shieldBroken),
+              isTargeted,
             });
           }
         }
@@ -3947,7 +4618,7 @@ export class IronCaptainScene {
       floatingTexts: projectedTexts,
     };
 
-    const sig = `${nextSnap.hp}|${nextSnap.energy}|${nextSnap.objectivesDone}|${enemiesRemaining}|${nextSnap.score}|${nextSnap.craneCooldown}|${nextSnap.grappleCooldown}|${nextSnap.slamCooldown}|${nextSnap.dashCooldown}|${nearInteractable ?? ''}|${worldPrompt ? `${worldPrompt.x},${worldPrompt.y}` : ''}|${this.rigStability}|${enemyBars.map((b) => (b.shieldBroken ? 1 : 0)).join('')}|${projectedTexts.length}|${this.emergencyQuest?.status ?? ''}:${Math.ceil(this.emergencyQuest?.timeLeftSec ?? 0)}|${this.activeRadioIntercept?.id ?? ''}|${objectiveMarkers.map((m) => `${Math.round(m.x)},${Math.round(m.y)}`).join(';')}|${minimapDots.map((d) => `${d.dx},${d.dz}`).join(';')}`;
+    const sig = `${nextSnap.hp}|${nextSnap.energy}|${nextSnap.objectivesDone}|${enemiesRemaining}|${nextSnap.score}|${nextSnap.craneCooldown}|${nextSnap.grappleCooldown}|${nextSnap.slamCooldown}|${nextSnap.dashCooldown}|${nearInteractable ?? ''}|${worldPrompt ? `${worldPrompt.x},${worldPrompt.y}` : ''}|${this.rigStability}|${enemyBars.map((b) => `${b.id}:${b.shieldBroken ? 1 : 0}:${b.isTargeted ? 1 : 0}`).join('')}|${projectedTexts.length}|${this.emergencyQuest?.status ?? ''}:${Math.ceil(this.emergencyQuest?.timeLeftSec ?? 0)}|${this.activeRadioIntercept?.id ?? ''}|${objectiveMarkers.map((m) => `${Math.round(m.x)},${Math.round(m.y)}`).join(';')}|${minimapDots.map((d) => `${d.dx},${d.dz}`).join(';')}`;
     if (!force && sig === this.lastHudSignature) {
       return;
     }
@@ -3957,6 +4628,7 @@ export class IronCaptainScene {
 
   public dispose(): void {
     this.destroyed = true;
+    this.initCancelSignal.cancelled = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     (this as unknown as { _cleanup?: () => void })._cleanup?.();
@@ -3966,16 +4638,21 @@ export class IronCaptainScene {
     this.interactables.forEach((n) => disposeObjectTree(n.group));
     this.arenaObstacles.forEach((o) => disposeObjectTree(o.group));
     this.pickups.forEach((p) => disposeObjectTree(p.group));
-    disposeObjectTree(this.hero.group);
-    disposeObjectTree(this.assistDrone.group);
-    disposeObjectTree(this.polinaShip);
-    disposeObjectTree(this.crane.group);
+    if (this.hero) disposeObjectTree(this.hero.group);
+    if (this.heroCape) {
+      this.scene.remove(this.heroCape.mesh);
+      this.heroCape.dispose();
+      this.heroCape = null;
+    }
+    if (this.assistDrone) disposeObjectTree(this.assistDrone.group);
+    if (this.polinaShip) disposeObjectTree(this.polinaShip);
+    if (this.crane) disposeObjectTree(this.crane.group);
     this.airships.forEach((a) => disposeObjectTree(a));
     disposeObjectTree(this.harborRing);
     disposeObjectTree(this.skyDome);
     this.godRays.forEach((r) => disposeObjectTree(r));
     this.mistPlanes.forEach((m) => disposeObjectTree(m.mesh));
-    this.groundMistTex.dispose();
+    this.groundMistTex?.dispose();
     disposeObjectTree(this.dustInstanced);
     disposeObjectTree(this.rainInstanced);
     disposeObjectTree(this.sparkInstanced);
@@ -3983,12 +4660,23 @@ export class IronCaptainScene {
     disposeObjectTree(this.strikeArcMesh);
     disposeObjectTree(this.finisherWaveMesh);
     disposeObjectTree(this.cranePreviewRing);
+    disposeObjectTree(this.targetLockRing);
     disposeObjectTree(this.craneShockDome);
     disposeObjectTree(this.shockwaveRing);
     disposeObjectTree(this.grappleLine);
+    for (const b of this.boltPool) {
+      (b.mesh.material as THREE.Material).dispose();
+    }
     this.boltGeo.dispose();
     this.boltMat.dispose();
-    this.textures.dispose();
+    for (const mat of this.sharedArenaMats) {
+      mat.dispose();
+    }
+    this.sharedArenaMats.clear();
+    if (this.scene.environment) {
+      this.scene.environment.dispose();
+    }
+    this.textures?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
   }
